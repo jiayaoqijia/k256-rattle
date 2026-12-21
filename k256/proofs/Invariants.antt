@@ -1,0 +1,20 @@
+-- Copyright 2026 The k256-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the loop keeps, and why it ends
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Numbers.Bits use of_big_endian
+from Rattle.k256.crate.given use rfc6979-impl-SecretKey-sign_prehash_recoverable-given
+from Rattle.k256.specs use search, sign
+from std.Path use ◌≡◌
+
+abbrev pub rfc6979-impl-SecretKey-sign_prehash_recoverable {𝓁} :
+    rfc6979-impl-SecretKey-sign_prehash_recoverable-given {𝓁, _}
+rfc6979-impl-SecretKey-sign_prehash_recoverable = record {
+  loop-left = λ now.
+    search now.left now.self.now (of_big_endian now.prehash.now) now.key now.value
+      ≡ sign now.self.now (of_big_endian now.prehash.now);
+  loop-left-measure = λ now. now.left;
+}

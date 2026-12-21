@@ -1,0 +1,17 @@
+-- Copyright 2026 The k256-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Bits use of_big_endian
+from Rattle.k256.specs use decode, signature, verify
+from std.Bool use Bool, false
+from std.List use List
+from std.Option use none, some
+
+-- The bytes of a key, of a hash and of a signature belong together.
+abbrev pub accepted : (public prehash signed : List ℕ) → Bool
+accepted public prehash signed =
+  elim (decode public) [
+    | none ↦ false
+    | some Q ↦ elim (signature signed) [ none ↦ false | some it ↦ verify (of_big_endian prehash) it.0 it.1 Q ]
+  ]

@@ -1,0 +1,230 @@
+-- Copyright 2026 The k256-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Signing with a given k, and the points that verifying and recovering compute
+from RattleGenerated.Prelude use ThisTarget
+mod Signatures ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+use Rattle.k256.crate.needs as needs
+from Rattle.field.specs use minus, over, plus, times, value
+from Rattle.field.specs.Lemmas.Division use minus-mod, over-mod, quotient
+from Rattle.k256.specs use G, curve, is_high, n, normalized, p, sign_with, times_point, x_of, y_of
+from Rattle.weierstrass.specs use IsOn, Point, add, finite, multiple
+use Rattle.word.specs as word
+from Rattle.k256.specs.Lemmas.Laws use on-decompress, on-recovered
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use mod-eq_of_lt, mod-lt, mod-mod, mod-add-mod
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Signing with a given k
+
+-- `sign_with` for the point with these coordinates
+abbrev outcome : (x y r s : ℕ) → Option ((ℕ × ℕ) × ℕ)
+outcome x y r s =
+    cond (ltb 0 r && ltb 0 s)
+      (some ((r, normalized s), cond (is_high s) (1 - y % 2) (y % 2) + cond (ltb x n) 0 2))
+      none
+
+plus-first : (a b : ℕ) → plus n (a % n) b ≡ plus n a b
+unfolding plus
+plus-first a b = mod-add-mod a n b
+
+-- What the code has, as numbers
+abbrev Made : (d e k x y r s : ℕ) → Type 0
+Made d e k x y r s = sign_with d e k ≡ outcome x y r s × (r < n) × (s < n)
+
+made : (N d e k x y r s ex ee ed ek em ea ei es : ℕ) (Q R : Point)
+    → N ≡ n → d < n → k < n
+    → Q ≡ G → R ≡ multiple curve 256 k Q → x ≡ x_of R → y ≡ y_of R
+    → value N ex ≡ x % N → value N ee ≡ e % N → value N ed ≡ d % N → value N ek ≡ k % N
+    → value N em ≡ times N (value N ex) (value N ed) → value N ea ≡ plus N (value N ee) (value N em)
+    → value N ei ≡ value N ek ^ (N - 2) % N → value N es ≡ times N (value N ea) (value N ei)
+    → r ≡ value N ex → s ≡ value N es
+    → Made d e k x y r s
+unfolding over
+made N d e k x y r s ex ee ed ek em ea ei es Q R of_N small-d small-k of_Q of_R of_x of_y is_x is_e is_d is_k
+    is_m is_a is_i is_s of_r of_s =
+    let point : R ≡ times_point k G = of_R ∙ ap (multiple curve 256 k) of_Q in
+    let r_is : value n ex ≡ x % n = rw of_N at is_x in
+    let product : value n em ≡ times n (x % n) d =
+      (rw of_N at is_m) ∙ ap₂ (times n) r_is ((rw of_N at is_d) ∙ mod-eq_of_lt small-d) in
+    let sum : value n ea ≡ plus n e (times n (x % n) d) =
+      (rw of_N at is_a) ∙ ap₂ (plus n) (rw of_N at is_e) product ∙ plus-first e (times n (x % n) d) in
+    let s_is : value n es ≡ over n (plus n e (times n (x % n) d)) k =
+      quotient n (plus n e (times n (x % n) d)) k ea ek ei es (omega only) small-k sum (rw of_N at is_k)
+        (rw of_N at is_i) (rw of_N at is_s) in
+    let r_end : r ≡ x % n = of_r ∙ (rw of_N refl) ∙ r_is in
+    let s_end : s ≡ over n (plus n e (times n (x % n) d)) k = of_s ∙ (rw of_N refl) ∙ s_is in
+    let x_end : x ≡ x_of (times_point k G) = of_x ∙ ap x_of point in
+    let y_end : y ≡ y_of (times_point k G) = of_y ∙ ap y_of point in
+    (ap₂ (λ a b. outcome a b (a % n) (over n (plus n e (times n (a % n) d)) k)) (sym x_end) (sym y_end)
+        ∙ ap₂ (outcome x y) (sym r_end) (sym s_end),
+      rw r_end (mod-lt x (omega only)),
+      rw s_end (mod-lt _ (omega only)))
+
+no-signature : (x y r s : ℕ) → (r ≡ 0) ⊎ (s ≡ 0) → none ≡ outcome x y r s
+no-signature x y r s none_of = grind only (none_of)
+
+-- The two bits of the recovery id, and s, as the code computes them
+high-signature : (x y r s low reduced : ℕ) → 0 < r → 0 < s → s < n → is_high s ≡ true → low ≡ y % 256
+    → reduced ≡ cond (ltb x n) 0 2
+    → some ((r, word.sub n s), 1 - low % 2 + reduced) ≡ outcome x y r s
+high-signature x y r s low reduced some_r some_s small high of_low of_reduced =
+    let parity : low % 2 ≡ y % 2 = omega only of_low in
+    let less : word.sub n s ≡ n - s = omega only (small, some_s) in
+    grind only (some_r, some_s, high, parity, less, of_reduced)
+
+low-signature : (x y r s low reduced : ℕ) → 0 < r → 0 < s → is_high s ≡ false → low ≡ y % 256
+    → reduced ≡ cond (ltb x n) 0 2
+    → some ((r, s), low % 2 + reduced) ≡ outcome x y r s
+low-signature x y r s low reduced some_r some_s high of_low of_reduced =
+    let parity : low % 2 ≡ y % 2 = omega only of_low in
+    grind only (some_r, some_s, high, parity, of_reduced)
+
+pub ecdsa-sign_with-returns-then-is_zero {𝓁} : needs.ecdsa-sign_with-returns-then-is_zero-goal {𝓁}
+ecdsa-sign_with-returns-then-is_zero known =
+    let facts = made _ known.args.d known.args.hash known.args.k known.coordinates-x.result.0
+        known.coordinates-x.result.1 known.number-r.result known.number-s.result _ _ _ _ _ _ _ _ _ _
+        known.new-n.ensures.value known.requires.1 known.requires.2 known.generator.ensures.value
+        (rw known.requires.0 at known.mul.ensures.value) (rw known.requires.0 at known.coordinates-x.ensures.value.0)
+        (rw known.requires.0 at known.coordinates-x.ensures.value.1) known.element-r.ensures.value
+        known.element.ensures.value
+        known.element-2.ensures.value known.element-3.ensures.value known.mul-2.ensures.value
+        known.add-sum.ensures.value known.invert-inverse.ensures.value known.mul-3.ensures.value
+        known.number-r.ensures.value known.number-s.ensures.value in
+    let zero_one : (known.number-r.result ≡ 0) ⊎ (known.number-s.result ≡ 0) =
+      elim known.after-if-is_zero-2.branch [
+        | inl way ↦ inl ((eqb-eq-true_iff _ _).0 (sym known.is_zero.ensures.value ∙ way.if-is_zero.is))
+        | inr way ↦
+          inr ((eqb-eq-true_iff _ _).0
+            (sym way.is_zero-else-is_zero.ensures.value ∙ way.if-is_zero-else-is_zero.is))
+      ] in
+    no-signature _ _ _ _ zero_one ∙ sym facts.0
+
+above : (a : ℕ) (b : Bool) → b ≡ eqb a 0 → b ≡ false → 0 < a
+above a b is other = omega only ((eqb-eq-false_iff a 0).0 (sym is ∙ other))
+
+pub ecdsa-sign_with-invariant_of-result {𝓁} : needs.ecdsa-sign_with-invariant_of-result-goal {𝓁}
+ecdsa-sign_with-invariant_of-result known =
+    let facts = made _ known.args.d known.args.hash known.args.k known.coordinates-x.result.0
+        known.coordinates-x.result.1 known.number-r.result known.number-s.result _ _ _ _ _ _ _ _ _ _
+        known.new-n.ensures.value known.requires.1 known.requires.2 known.generator.ensures.value
+        (rw known.requires.0 at known.mul.ensures.value) (rw known.requires.0 at known.coordinates-x.ensures.value.0)
+        (rw known.requires.0 at known.coordinates-x.ensures.value.1) known.element-r.ensures.value
+        known.element.ensures.value
+        known.element-2.ensures.value known.element-3.ensures.value known.mul-2.ensures.value
+        known.add-sum.ensures.value known.invert-inverse.ensures.value known.mul-3.ensures.value
+        known.number-r.ensures.value known.number-s.ensures.value in
+    let some_s = above _ _ known.is_zero-else-is_zero.ensures.value known.if-is_zero-else-is_zero.is in
+    let less : known.sub.result ≡ n - known.number-s.result =
+      known.sub.ensures.value ∙ omega only (some_s, facts.2) in
+    record {
+      r_some = above _ _ known.is_zero.ensures.value known.if-is_zero.is;
+      r_below = facts.1;
+      s_some = rw less (omega only facts.2);
+      s_below = rw less (omega only some_s);
+    }
+
+pub ecdsa-sign_with-returns {𝓁} : needs.ecdsa-sign_with-returns-goal {𝓁}
+ecdsa-sign_with-returns known =
+    let facts = made _ known.args.d known.args.hash known.args.k known.coordinates-x.result.0
+        known.coordinates-x.result.1 known.number-r.result known.number-s.result _ _ _ _ _ _ _ _ _ _
+        known.new-n.ensures.value known.requires.1 known.requires.2 known.generator.ensures.value
+        (rw known.requires.0 at known.mul.ensures.value) (rw known.requires.0 at known.coordinates-x.ensures.value.0)
+        (rw known.requires.0 at known.coordinates-x.ensures.value.1) known.element-r.ensures.value
+        known.element.ensures.value
+        known.element-2.ensures.value known.element-3.ensures.value known.mul-2.ensures.value
+        known.add-sum.ensures.value known.invert-inverse.ensures.value known.mul-3.ensures.value
+        known.number-r.ensures.value known.number-s.ensures.value in
+    let some_r = above _ _ known.is_zero.ensures.value known.if-is_zero.is in
+    let some_s = above _ _ known.is_zero-else-is_zero.ensures.value known.if-is_zero-else-is_zero.is in
+    let reduced : known.if-is_below.reduced ≡ cond (ltb known.coordinates-x.result.0 n) 0 2 =
+      elim known.if-is_below.branch [
+        | inl way ↦ way.reduced-is ∙ ap (λ it. cond it 0 2) (sym way.if-is_below.is ∙ known.is_below.ensures.value)
+        | inr way ↦ way.reduced-is ∙ ap (λ it. cond it 0 2) (sym way.if-is_below.is ∙ known.is_below.ensures.value)
+      ] in
+    elim known.if-is_below-2.branch [
+      | inl way ↦
+        way.value-is
+        ∙ ap₂ (λ s odd. some ((known.number-r.result, s), 1 - odd + known.if-is_below.reduced)) way.sub.ensures.value
+            known.odd.is
+        ∙ high-signature known.coordinates-x.result.0 known.coordinates-x.result.1 _ _ known.low_byte.result _ some_r
+            some_s facts.2 (sym known.is_below-2.ensures.value ∙ way.if-is_below-2.is) known.low_byte.ensures.value
+            reduced
+        ∙ sym facts.0
+      | inr way ↦
+        way.value-is
+        ∙ ap (λ odd. some ((known.number-r.result, known.number-s.result), odd + known.if-is_below.reduced))
+            known.odd.is
+        ∙ low-signature known.coordinates-x.result.0 known.coordinates-x.result.1 _ _ known.low_byte.result _ some_r
+            some_s (sym known.is_below-2.ensures.value ∙ way.if-is_below-2.is) known.low_byte.ensures.value reduced
+        ∙ sym facts.0
+    ]
+
+-- ---- Verifying and recovering. The first is from evm-rattle's `p256`, and the second from its `secp256k1`.
+
+pub ecdsa-signed_point-returns {𝓁} : needs.ecdsa-signed_point-returns-goal {𝓁}
+ecdsa-signed_point-returns known =
+    let e = known.args.hash in
+    let r = known.args.r in
+    let s = known.args.s in
+    let Q = known.args.q in
+    let (is_curve, _, small-s, _) = known.requires in
+    let N = known.new-n.ensures.value in
+    let of_g : known.number-of_g.result ≡ over n e s =
+      (rw N at known.number-of_g.ensures.value)
+      ∙ quotient n (e % n) s _ known.element.result known.invert-inverse.result _ (omega only) small-s
+        (rw N at known.element-2.ensures.value) (rw N at known.element.ensures.value)
+        (rw N at known.invert-inverse.ensures.value) (rw N at known.mul.ensures.value)
+      ∙ over-mod n e s in
+    let of_q : known.number-of_q.result ≡ over n r s =
+      (rw N at known.number-of_q.ensures.value)
+      ∙ quotient n (r % n) s _ known.element.result known.invert-inverse.result _ (omega only) small-s
+        (rw N at known.element-3.ensures.value) (rw N at known.element.ensures.value)
+        (rw N at known.invert-inverse.ensures.value) (rw N at known.mul-2.ensures.value)
+      ∙ over-mod n r s in
+    (rw is_curve at known.combine.ensures.value)
+    ∙ ap₂ (add curve) (ap₂ (multiple curve 256) of_g known.generator-g.ensures.value)
+      (ap (λ it. multiple curve 256 it (finite curve Q)) of_q)
+
+pub ecdsa-recovered_point-returns {𝓁} : needs.ecdsa-recovered_point-returns-goal {𝓁}
+ecdsa-recovered_point-returns known =
+    let e = known.args.hash in
+    let r = known.args.r in
+    let s = known.args.s in
+    let R = known.args.q in
+    let (is_curve, small-r, small-s, _) = known.requires in
+    let N = known.new-n.ensures.value in
+    let of_hash : value n known.neg.result ≡ minus n 0 e =
+      (rw N at known.neg.ensures.value) ∙ ap (minus n 0) (rw N at known.element-2.ensures.value) ∙ minus-mod n 0 e in
+    let of_g : known.number-of_g.result ≡ over n (minus n 0 e) r =
+      (rw N at known.number-of_g.ensures.value)
+      ∙ quotient n (minus n 0 e) r _ known.element.result known.invert-inverse.result _ (omega only) small-r of_hash
+        (rw N at known.element.ensures.value) (rw N at known.invert-inverse.ensures.value)
+        (rw N at known.mul.ensures.value) in
+    let of_q : known.number-of_q.result ≡ over n s r =
+      (rw N at known.number-of_q.ensures.value)
+      ∙ quotient n s r _ known.element.result known.invert-inverse.result _ (omega only) small-r
+        ((rw N at known.element-3.ensures.value) ∙ mod-eq_of_lt small-s)
+        (rw N at known.element.ensures.value) (rw N at known.invert-inverse.ensures.value)
+        (rw N at known.mul-2.ensures.value) in
+    (rw is_curve at known.combine.ensures.value)
+    ∙ ap₂ (add curve) (ap₂ (multiple curve 256) of_g known.generator-g.ensures.value)
+      (ap (λ it. multiple curve 256 it (finite curve R)) of_q)
+
+-- What is recovered is on the curve.
+pub ecdsa-impl-PublicKey-recover_from_prehash-key_of-requires {𝓁} :
+    needs.ecdsa-impl-PublicKey-recover_from_prehash-key_of-requires-goal {𝓁}
+ecdsa-impl-PublicKey-recover_from_prehash-key_of-requires known =
+    let C = known.curve-curve.ensures.value in
+    let small : known.if-byte-lt2.x < p =
+      (ltb-eq-true_iff _ p).0 (sym known.is_below.ensures.value ∙ known.if-not-is_below.is) in
+    let found = known.decompress.ensures.some known.in-Some.field-0 known.in-Some.is in
+    (C, rw C known.recovered_point.ensures.inside,
+      subst (IsOn curve) (sym known.recovered_point.ensures.value)
+        (on-recovered _ _ _ _ (on-decompress _ _ _ small found.0)))

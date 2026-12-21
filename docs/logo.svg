@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="k256-rattle: the curve secp256k1 with a point on it and a check mark, between brackets">
+  <rect width="128" height="128" rx="28" fill="#16213a"/>
+  <g fill="none" stroke="#4f6fa8" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 34 H16 V94 H26"/>
+    <path d="M102 34 H112 V94 H102"/>
+  </g>
+  <path d="M88 30 C76 44 66 48 56 47 C44 46 36 52 36 62 C36 72 44 78 56 77 C62 76.500 67 78 72 81" fill="none" stroke="#7fa7ff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="68" cy="45" r="6.500" fill="#7fa7ff"/>
+  <path d="M74 90 L82 98 L97 82" fill="none" stroke="#5fe3a1" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

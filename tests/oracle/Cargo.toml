@@ -1,0 +1,12 @@
+# Writes what the Rust crate does with many keys, hashes and signatures.
+[package]
+name = "oracle"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+k256 = { version = "=0.14.0", features = ["ecdh"] }
+sha2 = "0.11"
+wycheproof = { version = "=0.6.0", default-features = false, features = ["ecdsa", "ecdh"] }

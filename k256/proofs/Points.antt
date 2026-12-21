@@ -1,0 +1,146 @@
+-- Copyright 2026 The k256-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The curve, points as pairs of numbers, and the point with a given x. All but the part on `coordinates` and `key_of`
+-- is from evm-rattle's `secp256k1/proofs/Recovery.antt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Points ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+use Rattle.k256.crate.needs as needs
+from Rattle.field.specs use IsModulus, IsPrime, minus, times, value
+from Rattle.field.specs.Lemmas.Montgomery use value-below
+from Rattle.field.specs.Lemmas.Primes use prime-secp256k1-p
+from Rattle.k256.specs use curve, decompress, p
+from Rattle.k256.specs.Lemmas.Roots use no-root, root, root-below, with-root
+from Rattle.weierstrass.specs use Curve, IsOn, Pair, affine, finite, right_side
+from Rattle.word.specs use of_bool
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, beq, cond, false, true
+from std.Logic use inl, inr
+from std.Option use none, some, some_inj
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub points-curve-new-requires {𝓁} : needs.points-curve-new-requires-goal {𝓁}
+points-curve-new-requires known =
+    (subst IsPrime (sym known.new-f.ensures.value) prime-secp256k1-p, known.zero.ensures.below,
+      known.element.ensures.below)
+
+-- ---- Numbers below p
+
+pub coordinate-below : (C : Curve) (F a n : ℕ) → C ≡ curve → F ≡ C.p → IsModulus F → n ≡ value F a → n < p
+coordinate-below C F a n of_C of_F odd is =
+    let same : F ≡ p = of_F ∙ ap (λ it. it.p) of_C in
+    subst (λ it. n < it) same (subst (λ it. it < F) (sym is) (value-below F a odd))
+
+pub coordinates-are : (F a b x y : ℕ) (q : Pair) → F ≡ p → a ≡ q.x → x ≡ value F a → b ≡ q.y → y ≡ value F b
+    → affine x y ≡ finite curve q
+coordinates-are F a b x y q same of_a of_x of_b of_y =
+    ap₂ affine (of_x ∙ ap₂ value same of_a) (of_y ∙ ap₂ value same of_b)
+
+pub points-coordinates-returns-clause-below {𝓁} : needs.points-coordinates-returns-clause-below-goal {𝓁}
+points-coordinates-returns-clause-below known =
+    elim known.match-to_affine.branch [
+      | inl way ↦
+        rw way.value-is
+          (coordinate-below _ _ _ _ known.requires.0 way.field-f.ensures.value way.bounded.ensures.value.0
+              way.number.ensures.value,
+            coordinate-below _ _ _ _ known.requires.0 way.field-f.ensures.value way.bounded.ensures.value.0
+              way.number-in-Some.ensures.value)
+      | inr way ↦
+        rw (way.value-is, way.from_u64.ensures.value, way.from_u64-in-None.ensures.value) (omega only, omega only)
+    ]
+
+pub points-key_of-invariant_of-result {𝓁} : needs.points-key_of-invariant_of-result-goal {𝓁}
+points-key_of-invariant_of-result known =
+    let (is_curve, _, on) = known.requires in
+    let F = known.field-f.ensures.value ∙ ap (λ it. it.p) is_curve in
+    let is = known.to_affine.ensures.some known.in-Some.field-0 known.in-Some.is in
+    record {
+      on = subst (IsOn curve)
+        ((rw is_curve at is.0)
+          ∙ sym (coordinates-are _ _ _ _ _ known.in-Some.field-0 F known.x.ensures.value known.number.ensures.value
+            known.y.ensures.value known.number-in-Some.ensures.value))
+        on;
+    }
+
+-- ---- The point with a given x
+
+-- What the code computes, as numbers modulo p
+abbrev Computed : (F x ex ec ey : ℕ) → Type 0
+Computed F x ex ec ey =
+  (F ≡ p) × (value p ex ≡ x) × (value p ec ≡ right_side curve x) × (value p ey ≡ root x)
+
+computed : (C : Curve) (F x ex ec ey : ℕ) → C ≡ curve → F ≡ C.p → x < p
+    → value F ex ≡ x % F → value C.p ec ≡ right_side C (value C.p ex) → value F ey ≡ value F ec ^ ((p + 1) / 4) % F
+    → Computed F x ex ec ey
+computed C F x ex ec ey of_C of_F small of_x of_c of_y =
+    let is : F ≡ p = of_F ∙ ap (λ it. it.p) of_C in
+    let x_is : value p ex ≡ x = rw is at of_x ∙ mod-eq_of_lt small in
+    let c_is : value p ec ≡ right_side curve x = rw of_C at of_c ∙ ap (right_side curve) x_is in
+    (is, x_is, c_is, rw is at of_y ∙ ap (λ it. it ^ ((p + 1) / 4) % p) c_is)
+
+-- The tests that the code makes
+squares : (F x ex ec ey ee : ℕ) (b : Bool) → Computed F x ex ec ey
+    → value F ee ≡ times F (value F ey) (value F ey) → b ≡ eqb (value F ee) (value F ec)
+    → b ≡ eqb (times p (root x) (root x)) (right_side curve x)
+squares F x ex ec ey ee b (is, _, c_is, y_is) of_ee test =
+    rw is at test ∙ ap₂ eqb (rw is at of_ee ∙ ap₂ (times p) y_is y_is) c_is
+
+pub points-decompress-returns-then-not-is_same-clause-none {𝓁} :
+    needs.points-decompress-returns-then-not-is_same-clause-none-goal {𝓁}
+points-decompress-returns-then-not-is_same-clause-none known _ =
+    let x = known.args.x in
+    let facts = computed known.args.curve.now known.field-f.result.now x known.element-x.result
+        known.right_side-c.result known.pow-y.result known.requires.0 known.field-f.ensures.value known.requires.1
+        known.element-x.ensures.value known.right_side-c.ensures.value known.pow-y.ensures.value in
+    no-root x (of_bool known.args.is_odd)
+      ((eqb-eq-false_iff _ _).0
+        (sym (squares _ _ _ _ _ known.square.result known.is_same.result facts known.square.ensures.value
+          known.is_same.ensures.value) ∙ known.if-not-is_same.is))
+
+-- The last bit of y, from its lowest byte
+same-parity : (y low : ℕ) (odd is : Bool) → low ≡ y % 256 → beq (eqb (low % 2) 1) odd ≡ is
+    → eqb (y % 2) (of_bool odd) ≡ is
+same-parity y low true is of_low test = grind only (of_low, test)
+same-parity y low false is of_low test = grind only (of_low, test)
+
+pub points-decompress-returns-clause-some {𝓁} : needs.points-decompress-returns-clause-some-goal {𝓁}
+points-decompress-returns-clause-some known q is =
+    let x = known.args.x in
+    let odd = known.args.is_odd in
+    let F = known.field-f.result.now in
+    let y = known.pow-y.result in
+    let facts = computed known.args.curve.now F x known.element-x.result
+        known.right_side-c.result y known.requires.0 known.field-f.ensures.value known.requires.1
+        known.element-x.ensures.value known.right_side-c.ensures.value known.pow-y.ensures.value in
+    let (same_field, x_is, _, y_is) = facts in
+    let square : times p (root x) (root x) ≡ right_side curve x =
+      (eqb-eq-true_iff _ _).0
+        (sym (squares _ _ _ _ _ known.square.result known.is_same.result facts known.square.ensures.value
+          known.is_same.ensures.value) ∙ known.if-not-is_same.is) in
+    let of_x : q.x ≡ known.element-x.result = ap (λ it. it.x) (sym (some_inj.0 is)) ∙ known.new.ensures.value.0 in
+    let of_y : q.y ≡ known.if-low_byte-is_odd.y = ap (λ it. it.y) (sym (some_inj.0 is)) ∙ known.new.ensures.value.1 in
+    let low : known.low_byte.result ≡ root x % 256 =
+      known.low_byte.ensures.value ∙ ap (λ it. it % 256) (known.number.ensures.value ∙ (rw same_field refl) ∙ y_is) in
+    let choice : value p known.if-low_byte-is_odd.y
+        ≡ cond (eqb (root x % 2) (of_bool odd)) (root x) (minus p 0 (root x)) =
+      elim known.if-low_byte-is_odd.branch [
+        | inl way ↦
+          ap (value p) way.y-is ∙ y_is
+          ∙ sym (ap (λ it. cond it (root x) (minus p 0 (root x)))
+            (same-parity (root x) known.low_byte.result odd true low way.if-low_byte-is_odd.is))
+        | inr way ↦
+          ap (value p) way.y-is ∙ (rw same_field at way.neg-y.ensures.value) ∙ ap (minus p 0) y_is
+          ∙ sym (ap (λ it. cond it (root x) (minus p 0 (root x)))
+            (same-parity (root x) known.low_byte.result odd false low way.if-low_byte-is_odd.is))
+      ] in
+    let below : known.if-low_byte-is_odd.y < p =
+      elim known.if-low_byte-is_odd.branch [
+        | inl way ↦ rw (way.y-is, ← same_field) known.pow-y.ensures.below
+        | inr way ↦ rw (way.y-is, ← same_field) way.neg-y.ensures.below
+      ] in
+    (with-root x (of_bool odd) square
+        ∙ ap₂ (λ s t. some (affine s t)) (sym x_is ∙ ap (value p) (sym of_x)) (sym choice ∙ ap (value p) (sym of_y)),
+      (rw (of_x, ← same_field) known.element-x.ensures.below, rw of_y below))

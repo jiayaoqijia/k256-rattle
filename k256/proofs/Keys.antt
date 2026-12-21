@@ -1,0 +1,85 @@
+-- Copyright 2026 The k256-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Public keys are on the curve, and what they are as bytes
+from RattleGenerated.Prelude use ThisTarget
+mod Keys ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.k256.crate.needs as needs
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.k256.crate.proofs.Points use coordinates-are
+from Rattle.k256.specs use G, compressed, curve, p, uncompressed
+from Rattle.k256.specs.Lemmas.Laws use on-G, on-decompress, on-times
+from Rattle.weierstrass.specs use IsOn, multiple
+from native.Bool use ltb-eq-true_iff
+from native.List use
+    drop, drop_of_length-le, length, length-set, replicate, set, take, take-append_of_le, take_of_length-le
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub keys-impl-PublicKey-from_sec1_bytes-invariant_of-result-in-Some {𝓁} :
+    needs.keys-impl-PublicKey-from_sec1_bytes-invariant_of-result-in-Some-goal {𝓁}
+keys-impl-PublicKey-from_sec1_bytes-invariant_of-result-in-Some known =
+    let F = known.field-f.ensures.value ∙ ap (λ it. it.p) known.curve-curve-then-bytes-eq3.ensures.value in
+    let found = known.decompress.ensures.some known.in-Some.field-0 known.in-Some.is in
+    let small : known.read-x-then-bytes-eq3.result < p =
+      (ltb-eq-true_iff _ p).0
+        (sym known.is_below-then-bytes-eq3.ensures.value ∙ known.if-not-is_below-then-bytes-eq3.is) in
+    record {
+      on = subst (IsOn curve)
+        (sym (coordinates-are _ _ _ _ _ known.in-Some.field-0 F known.x.ensures.value known.number.ensures.value
+          known.y.ensures.value known.number-in-Some.ensures.value))
+        (on-decompress _ _ _ small found.0);
+    }
+
+-- ---- What a secret key gives is on the curve
+
+pub keys-impl-SecretKey-public_key-key_of-requires {𝓁} : needs.keys-impl-SecretKey-public_key-key_of-requires-goal {𝓁}
+keys-impl-SecretKey-public_key-key_of-requires known =
+    let C = known.curve-curve.ensures.value in
+    (C, known.mul.ensures.inside,
+      subst (IsOn curve)
+        (sym ((rw C at known.mul.ensures.value)
+          ∙ ap (multiple curve 256 known.fields_of-self.d) known.generator-g.ensures.value))
+        (on-times known.fields_of-self.d G on-G))
+
+pub ecdh-impl-SecretKey-shared_point-key_of-requires {𝓁} :
+    needs.ecdh-impl-SecretKey-shared_point-key_of-requires-goal {𝓁}
+ecdh-impl-SecretKey-shared_point-key_of-requires known =
+    let C = known.curve-curve.ensures.value in
+    (C, known.mul.ensures.inside,
+      subst (IsOn curve)
+        (sym ((rw C at known.mul.ensures.value)
+          ∙ ap (multiple curve 256 known.fields_of-self.d) known.affine_of-q.ensures.value))
+        (on-times known.fields_of-self.d _ known.invariant_of-public_key.on))
+
+-- ---- Keys as bytes
+
+pub keys-impl-PublicKey-to_sec1_bytes-returns {𝓁} : needs.keys-impl-PublicKey-to_sec1_bytes-returns-goal {𝓁}
+unfolding replicate
+keys-impl-PublicKey-to_sec1_bytes-returns known =
+    let x = known.fields_of-self.x in
+    let y = known.fields_of-self.y in
+    let parity : known.low_byte.result % 2 ≡ y % 2 = omega only known.low_byte.ensures.value in
+    known.write.ensures.value ∙ ap (λ it. ((2 + it) ∷ big_endian 32 x) ++ []) parity
+    ∙ append-nil ((2 + y % 2) ∷ big_endian 32 x)
+    ∙ ap compressed (sym known.fields_of-self.is)
+
+-- What is written at the end of a list goes behind what is there.
+pub at_end : (whole front tail back : List ℕ) (k : ℕ) → whole ≡ front ++ tail → length front ≡ k
+    → length whole ≤ k + 32 → take k whole ++ back ++ drop (k + 32) whole ≡ front ++ back
+at_end whole front tail back k is size fits =
+    ap₂ (λ s t. s ++ back ++ t)
+      (ap (take k) is ∙ take-append_of_le k front tail (omega only size) ∙ take_of_length-le front (omega only size))
+      (drop_of_length-le whole fits)
+    ∙ append-nil (front ++ back)
+
+pub keys-impl-PublicKey-to_uncompressed_bytes-returns {𝓁} :
+    needs.keys-impl-PublicKey-to_uncompressed_bytes-returns-goal {𝓁}
+unfolding replicate
+keys-impl-PublicKey-to_uncompressed_bytes-returns known =
+    known.write-2.ensures.value
+    ∙ at_end known.borrow-write.new (4 ∷ big_endian 32 known.fields_of-self.x) _ (big_endian 32 known.fields_of-self.y)
+        33 known.write.ensures.value refl (omega only known.ranges-returned-bytes.bytes-length)
+    ∙ ap uncompressed (sym known.fields_of-self.is)

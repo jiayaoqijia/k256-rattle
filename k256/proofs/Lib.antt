@@ -1,0 +1,19 @@
+-- Copyright 2026 The k256-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The default tactic. The files below have the goals that it leaves.
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+
+pub mod Points
+pub from Points use *
+pub mod Keys
+pub from Keys use *
+pub mod Signatures
+pub from Signatures use *
+pub mod Nonces
+pub from Nonces use *
+
+pub ruleset default_tactic = auto

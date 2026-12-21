@@ -1,0 +1,15 @@
+{
+  "name": "k256-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use k256-rattle, proved secp256k1 keys, ECDSA signatures and ECDH for Rattle. For research only: never with real secret keys.",
+  "plugins": [
+    {
+      "name": "k256-rattle",
+      "source": "./",
+      "description": "Use k256-rattle, proved secp256k1 keys, ECDSA signatures and ECDH for Rattle. For research only: never with real secret keys."
+    }
+  ]
+}

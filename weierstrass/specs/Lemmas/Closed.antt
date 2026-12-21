@@ -1,0 +1,154 @@
+-- Copyright 2026 The k256-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- That adding points of a curve gives points of the curve. This file is new here, and not from evm-rattle.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌
+from Rattle.field.specs use IsModulus, IsPrime, minus, over, plus, times
+from Rattle.field.specs.Lemmas.Division use
+    minus-below, minus-self, minus-zero, over-below, over-times, plus-below, plus-minus, times-below, times-comm,
+    times-nothing, times-some, times-zero
+from Rattle.field.specs.Lemmas.Ring use ring, var
+from Rattle.weierstrass.specs use Curve, IsOn, Point, add, affine, double, infinity, multiple, third
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.Nat use zero-mod
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- How far (x, y) is from the curve: x^3 + a x + b - y^2
+abbrev off : (p a b x y : ℕ) → ℕ
+off p a b x y = minus p (plus p (times p (plus p (times p x x) a) x) b) (times p y y)
+
+-- The third point of a line through (u, v) with slope l, where the line meets the curve at t too
+abbrev third_x : (p l u t : ℕ) → ℕ
+third_x p l u t = minus p (minus p (times p l l) u) t
+
+abbrev third_y : (p l u v t : ℕ) → ℕ
+third_y p l u v t = minus p (times p l (minus p u (third_x p l u t))) v
+
+-- What the slope of a tangent is short of, times 2 v
+abbrev bend : (p a l u v : ℕ) → ℕ
+bend p a l u v = minus p (plus p (times p 3 (times p u u)) a) (times p l (times p 2 v))
+
+tangent-off : (p a b l u v : ℕ) → 1 < p
+    → off p a b (third_x p l u u) (third_y p l u v u)
+      ≡ plus p (off p a b u v) (times p (minus p (third_x p l u u) u) (bend p a l u v))
+tangent-off p a b l u v large = ring large (reify var) refl
+
+chord-off : (p a b l u v t : ℕ) → 1 < p →
+    let d = minus p t u in
+    let e = off p a b u v in
+    times p d (off p a b (third_x p l u t) (third_y p l u v t))
+      ≡ plus p (times p d e)
+        (times p (minus p (third_x p l u t) u) (minus p (off p a b t (plus p (times p l d) v)) e))
+chord-off p a b l u v t large = ring large (reify var) refl
+
+-- ---- Points that are on the curve
+
+on-off : (C : Curve) (x y : ℕ) → 1 < C.p → IsOn C (affine x y) → off C.p C.a C.b x y ≡ 0
+on-off C x y large (_, _, on) =
+    ap (λ it. minus C.p it (times C.p y y)) (sym on) ∙ minus-self C.p (times C.p y y) (times-below C.p y y large)
+
+off-on : (C : Curve) (x y : ℕ) → 1 < C.p → x < C.p → y < C.p → off C.p C.a C.b x y ≡ 0 → IsOn C (affine x y)
+off-on C x y large small-x small-y none =
+    (small-x, small-y,
+      sym (minus-zero C.p _ (times C.p y y) (plus-below C.p _ C.b large) (times-below C.p y y large) none))
+
+nothing-plus : (p x d : ℕ) → d ≡ 0 → plus p 0 (times p x d) ≡ 0
+unfolding plus
+nothing-plus p x d none = ap (λ it. (0 + it) % p) (ap (times p x) none ∙ times-nothing p x) ∙ zero-mod p
+
+plus-comm : (p a b : ℕ) → plus p a b ≡ plus p b a
+unfolding plus
+plus-comm p a b = ap (λ it. it % p) (omega only)
+
+tangent-on : (C : Curve) (l u v : ℕ) → 1 < C.p → IsOn C (affine u v)
+    → times C.p l (times C.p 2 v) ≡ plus C.p (times C.p 3 (times C.p u u)) C.a
+    → IsOn C (third C.p l u v u)
+tangent-on C l u v large on slope =
+    let p = C.p in
+    let n = plus p (times p 3 (times p u u)) C.a in
+    let flat : bend p C.a l u v ≡ 0 = ap (minus p n) slope ∙ minus-self p n (plus-below p _ C.a large) in
+    off-on C (third_x p l u u) (third_y p l u v u) large (minus-below p _ _ large) (minus-below p _ _ large)
+      (tangent-off p C.a C.b l u v large
+        ∙ ap (λ it. plus p it (times p (minus p (third_x p l u u) u) (bend p C.a l u v))) (on-off C u v large on)
+        ∙ nothing-plus p _ _ flat)
+
+chord-on : (C : Curve) (l u v t w : ℕ) → IsPrime C.p → t ≢ u → IsOn C (affine u v) → IsOn C (affine t w)
+    → times C.p l (minus C.p t u) ≡ minus C.p w v → IsOn C (third C.p l u v t)
+chord-on C l u v t w prime apart on on' slope =
+    let p = C.p in
+    let large = prime.0 in
+    let d = minus p t u in
+    let e = off p C.a C.b u v in
+    let far = off p C.a C.b (third_x p l u t) (third_y p l u v t) in
+    let here : e ≡ 0 = on-off C u v large on in
+    let there : off p C.a C.b t (plus p (times p l d) v) ≡ 0 =
+      ap (off p C.a C.b t) (ap (λ it. plus p it v) slope ∙ plus-comm p (minus p w v) v ∙ plus-minus p w v on'.1 on.1)
+      ∙ on-off C t w large on' in
+    let both : minus p (off p C.a C.b t (plus p (times p l d) v)) e ≡ 0 =
+      ap₂ (minus p) there here ∙ minus-self p 0 (omega only large) in
+    let product : times p d far ≡ 0 =
+      chord-off p C.a C.b l u v t large
+      ∙ ap₂ (plus p) (ap (times p d) here ∙ times-nothing p d) (ap (times p (minus p (third_x p l u t) u)) both)
+      ∙ nothing-plus p (minus p (third_x p l u t) u) 0 refl in
+    let some_d : d ≢ 0 = λ none. apart (minus-zero p t u on'.0 on.0 none) in
+    off-on C (third_x p l u t) (third_y p l u v t) large (minus-below p _ _ large) (minus-below p _ _ large)
+      (times-zero p d far prime (minus-below p t u large) (minus-below p _ _ large) product some_d)
+
+-- ---- The operations
+
+pub on-double : (C : Curve) (P : Point) → IsPrime C.p → IsModulus C.p → IsOn C P → IsOn C (double C P)
+on-double C infinity _ _ _ = tt
+on-double C (affine u v) prime odd on =
+    let p = C.p in
+    let large = prime.0 in
+    let n = plus p (times p 3 (times p u u)) C.a in
+    let l = over p n (times p 2 v) in
+    let cases : (v ≡ 0) ⊎ (v ≢ 0) = omega only in
+    elim cases [
+      | inl none ↦
+        subst (λ it. IsOn C (cond it infinity (third p l u v u))) (sym ((eqb-eq-true_iff v 0).1 none)) tt
+      | inr some_v ↦
+        let some_two : times p 2 v ≢ 0 = times-some p 2 v prime (omega only odd) on.1 (omega only) some_v in
+        subst (λ it. IsOn C (cond it infinity (third p l u v u))) (sym ((eqb-eq-false_iff v 0).1 some_v))
+          (tangent-on C l u v large on
+            (over-times p n (times p 2 v) prime (plus-below p _ _ large) (times-below p 2 v large) some_two))
+    ]
+
+pub on-add : (C : Curve) (P Q : Point) → IsPrime C.p → IsModulus C.p → IsOn C P → IsOn C Q → IsOn C (add C P Q)
+on-add C infinity Q _ _ _ on = on
+on-add C (affine x y) infinity _ _ on _ = on
+on-add C (affine u v) (affine t w) prime odd on on' =
+    let p = C.p in
+    let l = over p (minus p w v) (minus p t u) in
+    let chord = third p l u v t in
+    let same_x = cond (eqb v w) (double C (affine u v)) infinity in
+    let cases : (u ≡ t) ⊎ (u ≢ t) = omega only in
+    elim cases [
+      | inl same ↦
+        subst (λ it. IsOn C (cond it same_x chord)) (sym ((eqb-eq-true_iff u t).1 same))
+          (elim (eqb v w) as (λ it. IsOn C (cond it (double C (affine u v)) infinity)) [
+            | true ↦ on-double C (affine u v) prime odd on
+            | false ↦ tt
+          ])
+      | inr apart ↦
+        let some_d : minus p t u ≢ 0 = λ none. apart (sym (minus-zero p t u on'.0 on.0 none)) in
+        subst (λ it. IsOn C (cond it same_x chord)) (sym ((eqb-eq-false_iff u t).1 apart))
+          (chord-on C l u v t w prime (λ is. apart (sym is)) on on'
+            (over-times p (minus p w v) (minus p t u) prime (minus-below p w v prime.0) (minus-below p t u prime.0)
+              some_d))
+    ]
+
+pub on-multiple : (C : Curve) (digits k : ℕ) (P : Point) → IsPrime C.p → IsModulus C.p → IsOn C P
+    → IsOn C (multiple C digits k P)
+unfolding multiple
+on-multiple C zero k P _ _ _ = tt
+on-multiple C (suc digits) k P prime odd on =
+    let Q = double C (multiple C digits (k / 2) P) in
+    let on_Q : IsOn C Q = on-double C _ prime odd (on-multiple C digits (k / 2) P prime odd on) in
+    elim (eqb (k % 2) 0) as (λ it. IsOn C (cond it Q (add C Q P))) [
+      | true ↦ on_Q
+      | false ↦ on-add C Q P prime odd on_Q on
+    ]

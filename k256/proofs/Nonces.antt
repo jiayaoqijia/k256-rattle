@@ -1,0 +1,152 @@
+-- Copyright 2026 The k256-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The search for the number k that a signature starts from
+from RattleGenerated.Prelude use ThisTarget
+mod Nonces ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.k256.crate.needs as needs
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.k256.crate.proofs.Keys use at_end
+from Rattle.k256.specs use first_key, in_range, mac, n, search, second_key, seed, sign_with, start_value
+from native.Bool use eqb, ltb
+from native.List use length, replicate
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- One candidate T = HMAC_K(V). `next` is what the search gives after it.
+
+abbrev next : (left d e : ℕ) (K T : List ℕ) → Option ((ℕ × ℕ) × ℕ)
+next left d e K T = search left d e (mac K (T ++ [ 0 ])) (mac (mac K (T ++ [ 0 ])) T)
+
+-- What the search does with a candidate, by whether it is in range and by what it gives
+abbrev decided : Bool → (signed after : Option ((ℕ × ℕ) × ℕ)) → Option ((ℕ × ℕ) × ℕ)
+decided fine signed after = cond fine (elim signed [ none ↦ after | some found ↦ some found ]) after
+
+taken : (left d e : ℕ) (K V : List ℕ) (signed : (ℕ × ℕ) × ℕ) → in_range (of_big_endian (mac K V)) ≡ true
+    → sign_with d e (of_big_endian (mac K V)) ≡ some signed → search (suc left) d e K V ≡ some signed
+unfolding search
+taken left d e K V signed fine is = ap₂ (λ b s. decided b s (next left d e K (mac K V))) fine is
+
+refused : (left d e : ℕ) (K V : List ℕ)
+    → (in_range (of_big_endian (mac K V)) ≡ false) ⊎ (sign_with d e (of_big_endian (mac K V)) ≡ none)
+    → search (suc left) d e K V ≡ next left d e K (mac K V)
+unfolding search
+refused left d e K V (inl outside) =
+    ap (λ b. decided b (sign_with d e (of_big_endian (mac K V))) (next left d e K (mac K V))) outside
+refused left d e K V (inr nothing) =
+    ap (λ s. decided (in_range (of_big_endian (mac K V))) s (next left d e K (mac K V))) nothing
+    ∙ either (in_range (of_big_endian (mac K V))) (next left d e K (mac K V))
+  where
+    either : (b : Bool) (after : Option ((ℕ × ℕ) × ℕ)) → decided b none after ≡ after
+    either true _ = refl
+    either false _ = refl
+
+exhausted : (left d e : ℕ) (K V : List ℕ) → left ≤ 0 → none ≡ search left d e K V
+unfolding search
+exhausted left d e K V over = ap (λ it. search it d e K V) {x = 0} {y = left} (omega only over)
+
+-- The tests that the code makes on a candidate
+inside : (k : ℕ) (zero below : Bool) → zero ≡ eqb k 0 → zero ≡ false → below ≡ ltb k n → below ≡ true
+    → in_range k ≡ true
+inside k zero below of_zero nonzero of_below small = grind only (of_zero, nonzero, of_below, small)
+
+outside-zero : (k : ℕ) (zero : Bool) → zero ≡ eqb k 0 → zero ≡ true → in_range k ≡ false
+outside-zero k zero of_zero none_of = grind only (of_zero, none_of)
+
+outside-large : (k : ℕ) (below : Bool) → below ≡ ltb k n → below ≡ false → in_range k ≡ false
+outside-large k below of_below large = grind only (of_below, large)
+
+-- ---- The answers
+
+pub rfc6979-impl-SecretKey-sign_prehash_recoverable-loop-left-init {𝓁} :
+    needs.rfc6979-impl-SecretKey-sign_prehash_recoverable-loop-left-init-goal {𝓁}
+unfolding replicate
+rfc6979-impl-SecretKey-sign_prehash_recoverable-loop-left-init known =
+    let d = known.fields_of-self.d in
+    let e = of_big_endian known.args.prehash.now in
+    let N = known.new-n.ensures.value in
+    let hash : known.number.result ≡ e % n =
+      known.number.ensures.value ∙ known.element.ensures.value ∙ ap₂ (λ a m. a % m) known.number-hash.ensures.value N in
+    let seeded : known.borrow-write-2.new ≡ seed d e =
+      known.write-2.ensures.value
+      ∙ at_end known.borrow-write.new (big_endian 32 d) _ (big_endian 32 known.number.result) 32
+          known.write.ensures.value refl (omega only known.ranges-returned-seed.seed-length)
+      ∙ ap (λ it. big_endian 32 d ++ big_endian 32 it) hash in
+    let first : known.mac_tagged-first.result ≡ first_key d e =
+      known.mac_tagged-first.ensures.value ∙ ap (λ it. mac (replicate 32 0) (replicate 32 1 ++ [ 0 ] ++ it)) seeded in
+    let value : known.HMAC_SHA256-value.result ≡ mac (first_key d e) (replicate 32 1) =
+      known.HMAC_SHA256-value.ensures.value ∙ ap (λ it. mac it (replicate 32 1)) first in
+    let key : known.mac_tagged-key.result ≡ second_key d e =
+      known.mac_tagged-key.ensures.value
+      ∙ ap₂ (λ K V. mac K (V ++ [ 1 ] ++ known.borrow-write-2.new)) first value
+      ∙ ap (λ it. mac (first_key d e) (mac (first_key d e) (replicate 32 1) ++ [ 1 ] ++ it)) seeded in
+    let start : known.HMAC_SHA256-value-2.result ≡ start_value d e =
+      known.HMAC_SHA256-value-2.ensures.value ∙ ap₂ mac key value in
+    ap (λ it. search 64 it e known.mac_tagged-key.result known.HMAC_SHA256-value-2.result) known.fields_of-self.is
+    ∙ ap₂ (search 64 d e) key start
+    ∙ ap (λ it. search 64 it e (second_key it e) (start_value it e)) (sym known.fields_of-self.is)
+
+pub rfc6979-impl-SecretKey-sign_prehash_recoverable-returns-in-Some {𝓁} :
+    needs.rfc6979-impl-SecretKey-sign_prehash_recoverable-returns-in-Some-goal {𝓁}
+rfc6979-impl-SecretKey-sign_prehash_recoverable-returns-in-Some known =
+    let d = known.fields_of-self.d in
+    let e = of_big_endian known.args.prehash.now in
+    let K = known.loop-left.key in
+    let V = known.loop-left.value in
+    let one : suc known.left.result ≡ known.loop-left.left = omega only (known.left.is, known.loop-left-test.is) in
+    let k_is : known.number-k.result ≡ of_big_endian (mac K V) =
+      known.number-k.ensures.value ∙ ap of_big_endian known.HMAC_SHA256-t.ensures.value in
+    let fine : in_range (of_big_endian (mac K V)) ≡ true =
+      ap in_range (sym k_is)
+      ∙ inside _ _ _ known.is_zero.ensures.value known.if-not-is_zero.is known.is_below.ensures.value
+          known.if-is_below.is in
+    let is : sign_with d e (of_big_endian (mac K V)) ≡ some known.in-Some.field-0 =
+      ap₂ (sign_with d) (sym known.number-hash.ensures.value) (sym k_is) ∙ sym known.sign_with.ensures.value
+      ∙ known.in-Some.is in
+    sym (taken known.left.result d e K V known.in-Some.field-0 fine is)
+    ∙ ap₂ (λ left it. search left it e K V) one (sym known.fields_of-self.is)
+    ∙ known.loop-left.invariant
+
+pub rfc6979-impl-SecretKey-sign_prehash_recoverable-loop-left-preserved {𝓁} :
+    needs.rfc6979-impl-SecretKey-sign_prehash_recoverable-loop-left-preserved-goal {𝓁}
+rfc6979-impl-SecretKey-sign_prehash_recoverable-loop-left-preserved known =
+    let d = known.fields_of-self.d in
+    let e = of_big_endian known.args.prehash.now in
+    let K = known.loop-left.key in
+    let V = known.loop-left.value in
+    let one : suc known.left.result ≡ known.loop-left.left = omega only (known.left.is, known.loop-left-test.is) in
+    let t_is : known.HMAC_SHA256-t.result ≡ mac K V = known.HMAC_SHA256-t.ensures.value in
+    let k_is : known.number-k.result ≡ of_big_endian (mac K V) =
+      known.number-k.ensures.value ∙ ap of_big_endian t_is in
+    let way : (in_range (of_big_endian (mac K V)) ≡ false) ⊎ (sign_with d e (of_big_endian (mac K V)) ≡ none) =
+      elim known.after-if-not-is_zero.branch [
+        | inl way ↦
+          inr (ap₂ (sign_with d) (sym known.number-hash.ensures.value) (sym k_is) ∙ sym way.sign_with.ensures.value
+            ∙ way.in-None.is)
+        | inr way ↦
+          inl (ap in_range (sym k_is) ∙ elim way.not-then-not-is_zero.branch [
+            | inl zero_way ↦ outside-zero _ _ known.is_zero.ensures.value zero_way.if-not-is_zero.is
+            | inr large_way ↦ outside-large _ _ large_way.is_below.ensures.value large_way.if-is_below.is
+          ])
+      ] in
+    let key : known.mac_tagged-key-2.result ≡ mac K (mac K V ++ [ 0 ]) =
+      known.mac_tagged-key-2.ensures.value ∙ ap (mac K) (append-nil (known.HMAC_SHA256-t.result ++ [ 0 ]))
+      ∙ ap (λ it. mac K (it ++ [ 0 ])) t_is in
+    let value : known.HMAC_SHA256-value-3.result ≡ mac (mac K (mac K V ++ [ 0 ])) (mac K V) =
+      known.HMAC_SHA256-value-3.ensures.value ∙ ap₂ mac key t_is in
+    ap (λ it. search known.left.result it e known.mac_tagged-key-2.result known.HMAC_SHA256-value-3.result)
+      known.fields_of-self.is
+    ∙ ap₂ (search known.left.result d e) key value
+    ∙ sym (refused known.left.result d e K V way)
+    ∙ ap₂ (λ left it. search left it e K V) one (sym known.fields_of-self.is)
+    ∙ known.loop-left.invariant
+
+pub rfc6979-impl-SecretKey-sign_prehash_recoverable-returns {𝓁} :
+    needs.rfc6979-impl-SecretKey-sign_prehash_recoverable-returns-goal {𝓁}
+rfc6979-impl-SecretKey-sign_prehash_recoverable-returns known =
+    exhausted known.loop-left.left _ _ _ _ known.loop-left-test.is ∙ known.loop-left.invariant

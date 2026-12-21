@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "k256",
+    const_eval = True,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//field",
+        "//hmac_sha2",
+        "//sha256",
+        "//weierstrass",
+        "//word",
+        "@rattle//library/std",
+    ],
+)

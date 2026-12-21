@@ -1,0 +1,254 @@
+// Copyright 2026 The k256-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Signatures: their bytes, making one with a given k, verifying, and recovering the public key
+
+use crate::keys::PublicKey;
+use crate::points::{affine_of, coordinates, curve, decompress, generator, key_of, number};
+use crate::{N, N_HALF, P};
+use field::Field;
+use std::marker::Model;
+use weierstrass::{Affine, Curve, Jacobian};
+use word::U256;
+
+ghost { from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian };
+ghost { from Rattle.weierstrass.specs use IsPair, IsTriple, finite, point };
+ghost { from Rattle.word.specs use of_bool };
+
+/// A signature: two numbers r and s from 1 to N - 1. A contract sees the pair.
+#[derive(Clone, Copy)]
+pub struct Signature {
+    pub(crate) r: U256,
+    pub(crate) s: U256,
+    ghost r_some: { 0 < r },
+    ghost r_below: { r < specs.n },
+    ghost s_some: { 0 < s },
+    ghost s_below: { s < specs.n },
+}
+
+impl Model for Signature {
+    ghost Value = { ℕ × ℕ };
+    ghost Signature = { λ r s. (r, s) };
+}
+
+/// Which of up to four points a signature's r stands for: 1 for an odd y, plus 2 for an x of N or more. A contract
+/// sees the number.
+#[derive(Clone, Copy)]
+pub struct RecoveryId {
+    pub(crate) byte: u8,
+    ghost small: { byte < 4 },
+}
+
+impl Model for RecoveryId {
+    ghost Value = { ℕ };
+    ghost RecoveryId = { λ byte. byte };
+}
+
+impl RecoveryId {
+    pub fn new(is_y_odd: bool, is_x_reduced: bool) -> RecoveryId
+        ensures { result ≡ of_bool is_y_odd + 2 * of_bool is_x_reduced }
+    {
+        RecoveryId { byte: is_y_odd as u8 + 2 * is_x_reduced as u8 }
+    }
+
+    /// The id with this number, which has to be below 4
+    pub fn from_byte(byte: u8) -> Option<RecoveryId>
+        ensures { result ≡ cond (ltb byte 4) (Some byte) None }
+    {
+        if byte < 4 { Some(RecoveryId { byte }) } else { None }
+    }
+
+    pub fn to_byte(self) -> u8
+        ensures { result ≡ self }
+    {
+        self.byte
+    }
+
+    pub fn is_y_odd(self) -> bool
+        ensures { result ≡ eqb (self % 2) 1 }
+    {
+        self.byte % 2 == 1
+    }
+
+    pub fn is_x_reduced(self) -> bool
+        ensures { result ≡ leb 2 self }
+    {
+        self.byte >= 2
+    }
+}
+
+impl Signature {
+    /// The signature of 64 bytes, r and then s, unless one of them is 0, or N or more
+    pub fn from_bytes(bytes: &[u8; 64]) -> Option<Signature>
+        ensures { result ≡ specs.signature bytes.now }
+    {
+        let r = U256::read(bytes, 0);
+        let s = U256::read(bytes, 32);
+        if r.is_zero() || !r.is_below(N) || s.is_zero() || !s.is_below(N) {
+            return None;
+        }
+        Some(Signature { r, s })
+    }
+
+    /// The same for a slice, which has to have 64 bytes
+    pub fn from_slice(bytes: &[u8]) -> Option<Signature>
+        ensures { result ≡ cond (eqb (length bytes.now) 64) (specs.signature bytes.now) None }
+    {
+        match bytes.as_array::<64>() {
+            Some(bytes) => Signature::from_bytes(bytes),
+            None => None,
+        }
+    }
+
+    pub fn to_bytes(&self) -> [u8; 64]
+        ensures { result ≡ specs.signature_bytes self.now.0 self.now.1 }
+    {
+        let mut bytes = [0; 64];
+        self.r.write(&mut bytes, 0);
+        self.s.write(&mut bytes, 32);
+        bytes
+    }
+
+    /// The 32 bytes of r
+    pub fn r_bytes(&self) -> [u8; 32]
+        ensures { result ≡ big_endian 32 self.now.0 }
+    {
+        self.r.to_be_bytes()
+    }
+
+    /// The 32 bytes of s
+    pub fn s_bytes(&self) -> [u8; 32]
+        ensures { result ≡ big_endian 32 self.now.1 }
+    {
+        self.s.to_be_bytes()
+    }
+
+    /// Whether s is above N / 2
+    pub fn is_high(&self) -> bool
+        ensures { result ≡ specs.is_high self.now.1 }
+    {
+        N_HALF.is_below(self.s)
+    }
+
+    /// The same signature with a low s: N - s if s is high
+    pub fn normalize_s(&self) -> Signature
+        ensures { result ≡ (self.now.0, specs.normalized self.now.1) }
+    {
+        if N_HALF.is_below(self.s) { Signature { r: self.r, s: N.sub(self.s) } } else { *self }
+    }
+}
+
+/// The signature that starts from k, with its recovery id, unless its r or s is 0
+pub(crate) fn sign_with(curve: &Curve, d: U256, hash: U256, k: U256) -> Option<(Signature, RecoveryId)>
+    requires { curve.now ≡ specs.curve × d < specs.n × k < specs.n }
+    ensures { result ≡ specs.sign_with d hash k }
+{
+    let n = Field::new(N);
+    n.bounded();
+    let (x, y) = coordinates(curve, curve.mul(k, generator(curve)));
+    let r = n.element(x);
+    let sum = n.add(n.element(hash), n.mul(r, n.element(d)));
+    let inverse = n.invert(n.element(k));
+    let r = n.number(r);
+    let s = n.number(n.mul(sum, inverse));
+    if r.is_zero() || s.is_zero() {
+        return None;
+    }
+    let odd = y.low_byte() % 2;
+    let reduced = if x.is_below(N) { 0 } else { 2 };
+    if N_HALF.is_below(s) {
+        Some((Signature { r, s: N.sub(s) }, RecoveryId { byte: 1 - odd + reduced }))
+    } else {
+        Some((Signature { r, s }, RecoveryId { byte: odd + reduced }))
+    }
+}
+
+/// (e / s) G + (r / s) Q, for the hash e and Q = q
+fn signed_point(curve: &Curve, hash: U256, r: U256, s: U256, q: Affine) -> Jacobian
+    requires { curve.now ≡ specs.curve × r < specs.n × s < specs.n × IsPair specs.curve q }
+    ensures { point specs.curve result ≡ specs.signed_point hash r s (finite specs.curve q) }
+    ensures inside { IsTriple specs.curve result }
+{
+    let n = Field::new(N);
+    let inverse = n.invert(n.element(s));
+    let of_g = n.number(n.mul(n.element(hash), inverse));
+    let of_q = n.number(n.mul(n.element(r), inverse));
+    let g = generator(curve);
+    curve.combine(of_g, g, of_q, q)
+}
+
+/// Whether the x of this point is r modulo N
+fn has_x(curve: &Curve, t: Jacobian, r: U256) -> bool
+    requires { curve.now ≡ specs.curve × IsTriple curve.now t }
+    ensures { result ≡ specs.has_x (point curve.now t) r }
+{
+    match curve.to_affine(t) {
+        Some(found) => {
+            let n = Field::new(N);
+            n.number(n.element(curve.field().number(found.x()))).is(&r)
+        }
+        None => false,
+    }
+}
+
+/// The public key Q = (s R - e G) / r, for R = q
+fn recovered_point(curve: &Curve, hash: U256, r: U256, s: U256, q: Affine) -> Jacobian
+    requires { curve.now ≡ specs.curve × r < specs.n × s < specs.n × IsPair specs.curve q }
+    ensures { point specs.curve result ≡ specs.recovered hash r s (finite specs.curve q) }
+    ensures inside { IsTriple specs.curve result }
+{
+    let n = Field::new(N);
+    let inverse = n.invert(n.element(r));
+    let of_g = n.number(n.mul(n.neg(n.element(hash)), inverse));
+    let of_q = n.number(n.mul(n.element(s), inverse));
+    let g = generator(curve);
+    curve.combine(of_g, g, of_q, q)
+}
+
+impl PublicKey {
+    /// Whether the signature is one of this key for a hash of 32 bytes, with a low s
+    pub fn verify_prehash(&self, prehash: &[u8; 32], signature: &Signature) -> bool
+        ensures {
+            result ≡ specs.verify (of_big_endian prehash.now) signature.now.0 signature.now.1 self.now
+        }
+    {
+        if N_HALF.is_below(signature.s) {
+            return false;
+        }
+        let curve = curve();
+        let q = affine_of(&curve, self.x, self.y);
+        has_x(&curve, signed_point(&curve, number(prehash), signature.r, signature.s, q), signature.r)
+    }
+
+    /// The public key whose signature for this hash it is, for the point that the recovery id names
+    pub fn recover_from_prehash(
+        prehash: &[u8; 32],
+        signature: &Signature,
+        recovery_id: RecoveryId,
+    ) -> Option<PublicKey>
+        ensures {
+            result
+              ≡ specs.recover (of_big_endian prehash.now) signature.now.0 signature.now.1 recovery_id
+        }
+    {
+        let x = if recovery_id.byte < 2 {
+            signature.r
+        } else {
+            let (sum, carry) = signature.r.overflowing_add(N);
+            if carry {
+                return None;
+            }
+            sum
+        };
+        if !x.is_below(P) {
+            return None;
+        }
+        let curve = curve();
+        match decompress(&curve, x, recovery_id.byte % 2 == 1) {
+            Some(q) => {
+                key_of(&curve, recovered_point(&curve, number(prehash), signature.r, signature.s, q))
+            }
+            None => None,
+        }
+    }
+}

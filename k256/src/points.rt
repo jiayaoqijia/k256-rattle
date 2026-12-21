@@ -1,0 +1,99 @@
+// Copyright 2026 The k256-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The curve, and points in and out of the form that `weierstrass` computes with
+
+use crate::keys::PublicKey;
+use crate::{G_X, G_Y, P, ROOT};
+use field::Field;
+use weierstrass::{Affine, Curve, Jacobian};
+use word::U256;
+
+ghost { from Rattle.core.specs.Numbers.Bits use of_big_endian };
+ghost { from Rattle.weierstrass.specs use IsOn, IsPair, IsTriple, affine, finite, point };
+ghost { from Rattle.word.specs use of_bool };
+
+pub(crate) fn curve() -> Curve
+    ensures { result ≡ specs.curve }
+{
+    let f = Field::new(P);
+    Curve::new(f, f.zero(), f.element(U256::from_u64(7)))
+}
+
+/// The number that 32 bytes spell, the highest first
+pub(crate) fn number(bytes: &[u8; 32]) -> U256
+    ensures { result ≡ of_big_endian bytes.now }
+{
+    U256::read(bytes, 0)
+}
+
+/// The point with these coordinates
+pub(crate) fn affine_of(curve: &Curve, x: U256, y: U256) -> Affine
+    requires { curve.now ≡ specs.curve × x < specs.p × y < specs.p }
+    ensures { finite specs.curve result ≡ affine x y }
+    ensures pair { IsPair specs.curve result }
+{
+    let f = curve.field();
+    Affine::new(f.element(x), f.element(y))
+}
+
+/// The point that every other is a multiple of
+pub(crate) fn generator(curve: &Curve) -> Affine
+    requires { curve.now ≡ specs.curve }
+    ensures { finite specs.curve result ≡ specs.G }
+    ensures pair { IsPair specs.curve result }
+{
+    affine_of(curve, G_X, G_Y)
+}
+
+/// The coordinates of a point, or two zeros for infinity
+pub(crate) fn coordinates(curve: &Curve, t: Jacobian) -> (U256, U256)
+    requires { curve.now ≡ specs.curve × IsTriple curve.now t }
+    ensures { result.0 ≡ specs.x_of (point curve.now t) × result.1 ≡ specs.y_of (point curve.now t) }
+    ensures below { result.0 < specs.p × result.1 < specs.p }
+{
+    match curve.to_affine(t) {
+        Some(q) => {
+            let f = curve.field();
+            f.bounded();
+            (f.number(q.x()), f.number(q.y()))
+        }
+        None => (U256::from_u64(0), U256::from_u64(0)),
+    }
+}
+
+/// A point as a public key, unless it is infinity
+pub(crate) fn key_of(curve: &Curve, t: Jacobian) -> Option<PublicKey>
+    requires { curve.now ≡ specs.curve × IsTriple curve.now t × IsOn specs.curve (point specs.curve t) }
+    ensures { result ≡ specs.proper (point curve.now t) }
+{
+    match curve.to_affine(t) {
+        Some(q) => {
+            let f = curve.field();
+            f.bounded();
+            Some(PublicKey { x: f.number(q.x()), y: f.number(q.y()) })
+        }
+        None => None,
+    }
+}
+
+/// The point with this x and with a y that is odd, or one that is even
+pub(crate) fn decompress(curve: &Curve, x: U256, is_odd: bool) -> Option<Affine>
+    requires { curve.now ≡ specs.curve × x < specs.p }
+    ensures some {
+        (q : _) → result ≡ Some q
+            → (specs.decompress x (of_bool is_odd) ≡ Some (finite specs.curve q)) × IsPair specs.curve q
+    }
+    ensures none { result ≡ None → specs.decompress x (of_bool is_odd) ≡ None }
+{
+    let f = curve.field();
+    f.bounded();
+    let x = f.element(x);
+    let c = curve.right_side(x);
+    let y = f.pow(c, ROOT);
+    if !f.is_same(f.square(y), c) {
+        return None;
+    }
+    let y = if (f.number(y).low_byte() % 2 == 1) == is_odd { y } else { f.neg(y) };
+    Some(Affine::new(x, y))
+}

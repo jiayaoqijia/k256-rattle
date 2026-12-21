@@ -1,0 +1,233 @@
+-- Copyright 2026 The k256-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Keys, signatures and shared secrets on the curve secp256k1. This file is the definition that the code is proved
+-- against. It follows SEC 1: Elliptic Curve Cryptography, version 2.0, for points, their bytes, ECDSA and ECDH, SEC 2,
+-- version 2.0, for the curve, and RFC 6979 for the number that a signature starts from. The rules for adding points
+-- are in `weierstrass/specs/Lib.antt`.
+--
+-- The curve and `decompress` are from evm-rattle's `secp256k1/specs`.
+
+-- A reviewer can skip `Lemmas`.
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.field.specs use minus, over, plus, times
+from Rattle.hmac_sha2.specs use hmac
+from Rattle.sha256.specs use sha256
+from Rattle.weierstrass.specs use Curve, Point, add, affine, infinity, is_on, multiple, right_side
+from native.Bool use eqb, ltb
+from native.List use drop, length, replicate, take
+from std.Bool use Bool, cond, false, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- ---- The curve: SEC 2, version 2.0, section 2.4.1
+
+abbrev pub p : ℕ
+p = 2 ^ 256 - 2 ^ 32 - 977
+
+-- How many points there are, infinity among them
+abbrev pub n : ℕ
+n = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141
+
+-- y^2 = x^3 + 7
+abbrev pub curve : Curve
+curve = record { p = p; a = 0; b = 7 }
+
+-- Every point is a multiple of this one.
+abbrev pub G : Point
+G = affine 0x79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
+      0x483ada7726a3c4655da4fbfc0e1108a8fd17b448a68554199c47d08ffb10d4b8
+
+-- k P, by doubling and adding along the 256 binary digits of k. See `multiple` for why the order is spelled out.
+abbrev pub times_point : ℕ → Point → Point
+times_point k P = multiple curve 256 k P
+
+-- A number that may be a secret key, or the r or s of a signature: 1 to n - 1
+abbrev pub in_range : ℕ → Bool
+in_range k = ltb 0 k && ltb k n
+
+-- A point other than infinity. A public key is one.
+abbrev pub proper : Point → Option Point
+proper infinity = none
+proper (affine x y) = some (affine x y)
+
+-- The coordinates of a point. The Rust crate has x = y = 0 for infinity, which is not on the curve.
+abbrev pub x_of : Point → ℕ
+x_of infinity = 0
+x_of (affine x _) = x
+
+abbrev pub y_of : Point → ℕ
+y_of infinity = 0
+y_of (affine _ y) = y
+
+-- ---- Keys
+
+-- SEC 1, section 3.2.1: a secret key is a number d from 1 to n - 1, here as 32 bytes with the highest first.
+abbrev pub secret_key : List ℕ → Option ℕ
+secret_key bytes = cond (in_range (of_big_endian bytes)) (some (of_big_endian bytes)) none
+
+-- Its public key is d G. That d G is never infinity follows from G having the order n, which is not proved here, so
+-- this says what happens if it were.
+abbrev pub public_key : ℕ → Option Point
+public_key d = proper (times_point d G)
+
+-- ---- Points as bytes: SEC 1, sections 2.3.3 and 2.3.4
+
+-- Section 2.3.3, with compression: 02 or 03 for an even or an odd y, and x in 32 bytes. Infinity is one byte.
+abbrev pub compressed : Point → List ℕ
+compressed infinity = [ 0 ]
+compressed (affine x y) = (2 + y % 2) ∷ big_endian 32 x
+
+-- Section 2.3.3, without: 04, x and y
+abbrev pub uncompressed : Point → List ℕ
+uncompressed infinity = [ 0 ]
+uncompressed (affine x y) = 4 ∷ (big_endian 32 x ++ big_endian 32 y)
+
+-- Section 2.3.4, steps 2.2 to 2.4.1: the point of the curve with this x, and with the y whose last bit is
+-- `parity`. Since p % 4 is 3, a number c that has a square root modulo p has c ^ ((p + 1) / 4) as one.
+unfoldable pub decompress : (x parity : ℕ) → Option Point
+decompress x parity =
+  let c = right_side curve x in
+  let y = c ^ ((p + 1) / 4) % p in
+  cond (eqb (times p y y) c) (some (affine x (cond (eqb (y % 2) parity) y (minus p 0 y)))) none
+
+-- The first byte, which says how a point is written
+abbrev pub tag : List ℕ → ℕ
+tag [] = 0
+tag (byte ∷ _) = byte
+
+-- Section 2.3.4, for a public key: 65 bytes that start with 04 are x and y, which have to be below p and on the
+-- curve. 33 bytes that start with 02 or 03 are x, which has to be below p and that of a point. Everything else is
+-- refused: other lengths, other first bytes, and the one byte 00 that stands for infinity.
+abbrev pub decode : List ℕ → Option Point
+decode bytes =
+  let x = of_big_endian (take 32 (drop 1 bytes)) in
+  let y = of_big_endian (take 32 (drop 33 bytes)) in
+  cond (eqb (length bytes) 65 && eqb (tag bytes) 4)
+    (cond (is_on curve x y) (some (affine x y)) none)
+    (cond (eqb (length bytes) 33 && (eqb (tag bytes) 2 || eqb (tag bytes) 3))
+      (cond (ltb x p) (decompress x (tag bytes - 2)) none)
+      none)
+
+-- ---- ECDSA: SEC 1, section 4.1. A hash e is the number that its 32 bytes spell, the highest first.
+
+-- A signature is two numbers r and s from 1 to n - 1, here as 64 bytes.
+abbrev pub signature : List ℕ → Option (ℕ × ℕ)
+signature bytes =
+  let r = of_big_endian (take 32 bytes) in
+  let s = of_big_endian (take 32 (drop 32 bytes)) in
+  cond (in_range r && in_range s) (some (r, s)) none
+
+abbrev pub signature_bytes : (r s : ℕ) → List ℕ
+signature_bytes r s = big_endian 32 r ++ big_endian 32 s
+
+-- With (r, s), (r, n - s) is a signature too. The Rust crate tells them apart: s is high if it is above n / 2,
+-- it makes only low ones, and its verification refuses high ones.
+abbrev pub is_high : ℕ → Bool
+is_high s = ltb (n / 2) s
+
+abbrev pub normalized : ℕ → ℕ
+normalized s = cond (is_high s) (n - s) s
+
+-- Section 4.1.4, steps 4 and 5, for a public key Q: R = (e / s) G + (r / s) Q
+abbrev pub signed_point : (e r s : ℕ) → Point → Point
+signed_point e r s Q = add curve (times_point (over n e s) G) (times_point (over n r s) Q)
+
+-- Steps 5 to 8: R isn't infinity, and its x is r modulo n.
+abbrev pub has_x : Point → ℕ → Bool
+has_x infinity _ = false
+has_x (affine x _) r = eqb (x % n) r
+
+-- Section 4.1.4 as a whole. Step 1 is `in_range`.
+abbrev pub valid : (e r s : ℕ) → Point → Bool
+valid e r s Q = in_range r && in_range s && has_x (signed_point e r s Q) r
+
+-- What the Rust crate verifies: a valid signature whose s is low
+abbrev pub verify : (e r s : ℕ) → Point → Bool
+verify e r s Q = not (is_high s) && valid e r s Q
+
+-- Section 4.1.3, steps 1 to 6 with a given k, for the secret key d: R = k G, r is its x modulo n, and
+-- s = (e + r d) / k. Nothing comes out if r or s is 0. Then, as the Rust crate does, s is made low. Beside (r, s)
+-- stands the recovery id of section 4.1.6: 1 if the y of R is odd, plus 2 if its x is n or more. Making s low turns
+-- R into -R, whose y has the other last bit.
+abbrev pub sign_with : (d e k : ℕ) → Option ((ℕ × ℕ) × ℕ)
+sign_with d e k =
+  let R = times_point k G in
+  let r = x_of R % n in
+  let s = over n (plus n e (times n r d)) k in
+  cond (ltb 0 r && ltb 0 s)
+    (some ((r, normalized s),
+      cond (is_high s) (1 - y_of R % 2) (y_of R % 2) + cond (ltb (x_of R) n) 0 2))
+    none
+
+-- ---- The number k: RFC 6979, section 3.2, with HMAC-SHA-256
+
+abbrev pub mac : (key text : List ℕ) → List ℕ
+mac key text = hmac sha256 64 key text
+
+-- Steps a to g: what is hashed is the secret key and the hash modulo n, of 32 bytes each. This gives K and V.
+abbrev pub seed : (d e : ℕ) → List ℕ
+seed d e = big_endian 32 d ++ big_endian 32 (e % n)
+
+abbrev pub first_key : (d e : ℕ) → List ℕ
+first_key d e = mac (replicate 32 0) (replicate 32 1 ++ [ 0 ] ++ seed d e)
+
+abbrev pub second_key : (d e : ℕ) → List ℕ
+second_key d e = mac (first_key d e) (mac (first_key d e) (replicate 32 1) ++ [ 1 ] ++ seed d e)
+
+abbrev pub start_value : (d e : ℕ) → List ℕ
+start_value d e = mac (second_key d e) (mac (first_key d e) (replicate 32 1))
+
+-- Step h: T = HMAC_K(V) spells a candidate k. If k is from 1 to n - 1 and gives a signature, that is the one.
+-- Otherwise K = HMAC_K(T || 00), V = HMAC_K(T), and the next candidate is tried. The RFC and the Rust crate go on
+-- until one is found. This goes on for `tries` candidates and then gives nothing, so that it is a function. One
+-- candidate in about 2^128 is refused.
+unfoldable pub search : (tries d e : ℕ) (K V : List ℕ) → Option ((ℕ × ℕ) × ℕ)
+search zero _ _ _ _ = none
+search (suc tries) d e K V =
+  let T = mac K V in
+  let next = search tries d e (mac K (T ++ [ 0 ])) (mac (mac K (T ++ [ 0 ])) T) in
+  cond (in_range (of_big_endian T))
+    (elim (sign_with d e (of_big_endian T)) [ none ↦ next | some signed ↦ some signed ])
+    next
+
+abbrev pub tries : ℕ
+tries = 64
+
+-- The signature of the hash e by the secret key d, with its recovery id
+abbrev pub sign : (d e : ℕ) → Option ((ℕ × ℕ) × ℕ)
+sign d e = search tries d e (second_key d e) (start_value d e)
+
+-- The same without the recovery id
+abbrev pub sign_plain : (d e : ℕ) → Option (ℕ × ℕ)
+sign_plain d e = elim (sign d e) [ none ↦ none | some signed ↦ some signed.0 ]
+
+-- ---- Recovering a public key: SEC 1, section 4.1.6
+
+-- Step 1.6.1: the public key Q = (s R - e G) / r, as a multiple of G and one of R
+abbrev pub recovered : (e r s : ℕ) → Point → Point
+recovered e r s R = add curve (times_point (over n (minus n 0 e) r) G) (times_point (over n s r) R)
+
+-- Steps 1.1 to 1.3: R has the x coordinate r, or r + n if the recovery id is 2 or 3, and its y is odd if the id is.
+-- Step 1.4 tests that n R is infinity. This curve has n points and n is a prime, so that always holds (the first
+-- is not proved here), and the Rust crate doesn't test it either. Step 1.6.2, verifying with the key that was found,
+-- is left to the caller, as in the Rust crate.
+abbrev pub recover : (e r s id : ℕ) → Option Point
+recover e r s id =
+  let x = r + cond (ltb id 2) 0 n in
+  cond (ltb x p) (elim (decompress x (id % 2)) [ none ↦ none | some R ↦ proper (recovered e r s R) ]) none
+
+-- ---- ECDH: SEC 1, section 3.3.1
+
+-- The shared secret of the secret key d and somebody's public key Q: the x of d Q, in 32 bytes. Step 2 refuses
+-- infinity. It never comes up for a point of this curve, which is not proved here, and the Rust crate would give
+-- the 32 zeros that this gives.
+abbrev pub shared_secret : ℕ → Point → List ℕ
+shared_secret d Q = big_endian 32 (x_of (times_point d Q))
+
+-- The point d Q as a whole
+abbrev pub shared_point : ℕ → Point → Option Point
+shared_point d Q = proper (times_point d Q)

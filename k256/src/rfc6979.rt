@@ -1,0 +1,72 @@
+// Copyright 2026 The k256-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Signing, with the number k that RFC 6979 derives from the secret key and the hash
+
+use crate::ecdsa::{RecoveryId, Signature, sign_with};
+use crate::keys::SecretKey;
+use crate::points::{curve, number};
+use crate::N;
+use field::Field;
+use hmac_sha2::{HMAC_SHA256, HMAC_SHA256_Final, HMAC_SHA256_Init, HMAC_SHA256_Update};
+
+ghost { from Rattle.core.specs.Numbers.Bits use of_big_endian };
+
+/// How many candidates for k are tried. The first one is refused once in about 2^128 times.
+const TRIES: u32 = 64;
+
+/// HMAC_key(value || tag || text)
+fn mac_tagged(key: &[u8; 32], value: &[u8; 32], tag: u8, text: &[u8]) -> [u8; 32]
+    ensures { result ≡ specs.mac key.now (value.now ++ [ tag ] ++ text.now) }
+{
+    let mut ctx = HMAC_SHA256_Init(key);
+    HMAC_SHA256_Update(&mut ctx, value);
+    HMAC_SHA256_Update(&mut ctx, &[tag]);
+    HMAC_SHA256_Update(&mut ctx, text);
+    HMAC_SHA256_Final(&ctx)
+}
+
+impl SecretKey {
+    /// Signs a hash of 32 bytes, and says which point the signature's r stands for. `None` would mean that 64
+    /// candidates for k in a row were refused.
+    pub fn sign_prehash_recoverable(&self, prehash: &[u8; 32]) -> Option<(Signature, RecoveryId)>
+        ensures { result ≡ specs.sign self.now (of_big_endian prehash.now) }
+    {
+        let curve = curve();
+        let hash = number(prehash);
+        let n = Field::new(N);
+        let mut seed = [0; 64];
+        self.d.write(&mut seed, 0);
+        n.number(n.element(hash)).write(&mut seed, 32);
+        let ones = [1; 32];
+        let first = mac_tagged(&[0; 32], &ones, 0, &seed);
+        let value = HMAC_SHA256(&first, &ones);
+        let mut key = mac_tagged(&first, &value, 1, &seed);
+        let mut value = HMAC_SHA256(&key, &value);
+        let mut left = TRIES;
+        while left > 0 {
+            left -= 1;
+            let t = HMAC_SHA256(&key, &value);
+            let k = number(&t);
+            if !k.is_zero() && k.is_below(N) {
+                match sign_with(&curve, self.d, hash, k) {
+                    Some(signed) => return Some(signed),
+                    None => {}
+                }
+            }
+            key = mac_tagged(&key, &t, 0, &[]);
+            value = HMAC_SHA256(&key, &t);
+        }
+        None
+    }
+
+    /// Signs a hash of 32 bytes.
+    pub fn sign_prehash(&self, prehash: &[u8; 32]) -> Option<Signature>
+        ensures { result ≡ specs.sign_plain self.now (of_big_endian prehash.now) }
+    {
+        match self.sign_prehash_recoverable(prehash) {
+            Some((signature, _)) => Some(signature),
+            None => None,
+        }
+    }
+}

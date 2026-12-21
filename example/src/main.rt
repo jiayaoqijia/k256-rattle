@@ -1,0 +1,58 @@
+// Copyright 2026 The k256-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Signs a hash, and checks the signature as somebody who only has the bytes.
+
+#![targets("x86_64-linux")]
+
+use k256::{PublicKey, SecretKey, Signature};
+
+/// Whether these 64 bytes are a signature of this hash by the key with these bytes
+#[total]
+pub fn accepts(public: &[u8], prehash: &[u8; 32], signature: &[u8; 64]) -> bool
+    ensures { result ≡ specs.accepted public.now prehash.now signature.now }
+{
+    match PublicKey::from_sec1_bytes(public) {
+        Some(key) => match Signature::from_bytes(signature) {
+            Some(signature) => key.verify_prehash(prehash, &signature),
+            None => false,
+        },
+        None => false,
+    }
+}
+
+/// Prints bytes as digits.
+#[unconfined]
+fn show(name: &str, bytes: &[u8]) {
+    print!("{}: ", name);
+    for byte in bytes {
+        print!("{:02x}", *byte);
+    }
+    println!();
+}
+
+#[unconfined]
+fn main() {
+    // Two secret keys that everybody can guess, so they are none.
+    let alice = SecretKey::from_bytes(&[1; 32]).unwrap();
+    let bob = SecretKey::from_bytes(&[2; 32]).unwrap();
+    let prehash = [3; 32];
+
+    let public = alice.public_key().unwrap();
+    let (signature, id) = alice.sign_prehash_recoverable(&prehash).unwrap();
+    show("public key", &public.to_sec1_bytes());
+    show("signature", &signature.to_bytes());
+
+    // Whoever has the bytes can check them.
+    println!("accepted: {}", accepts(&public.to_sec1_bytes(), &prehash, &signature.to_bytes()));
+    println!("accepted for another hash: {}", accepts(&public.to_sec1_bytes(), &[4; 32], &signature.to_bytes()));
+
+    // The signature and its recovery id are enough to find the public key.
+    let found = PublicKey::recover_from_prehash(&prehash, &signature, id).unwrap();
+    println!("recovered: {}", found.to_sec1_bytes() == public.to_sec1_bytes());
+
+    // Both sides of a key exchange get the same bytes.
+    let ours = alice.diffie_hellman(&bob.public_key().unwrap());
+    let theirs = bob.diffie_hellman(&public);
+    println!("shared: {}", ours.raw_secret_bytes() == theirs.raw_secret_bytes());
+}

@@ -1,0 +1,134 @@
+// Copyright 2026 The k256-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Secret and public keys, and public keys as the bytes of SEC 1
+
+use crate::points::{affine_of, curve, decompress, generator, key_of, number};
+use crate::{N, P};
+use std::marker::Model;
+use word::U256;
+
+ghost { from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian };
+ghost { from Rattle.weierstrass.specs use IsOn, Point, affine };
+
+/// A secret key: a number from 1 to N - 1. A contract sees that number.
+#[derive(Clone, Copy)]
+pub struct SecretKey {
+    pub(crate) d: U256,
+    ghost some: { 0 < d },
+    ghost below: { d < specs.n },
+}
+
+impl Model for SecretKey {
+    ghost Value = { ℕ };
+    ghost SecretKey = { λ d. d };
+}
+
+/// A public key: a point of the curve other than infinity. A contract sees the point.
+#[derive(Clone, Copy)]
+pub struct PublicKey {
+    pub(crate) x: U256,
+    pub(crate) y: U256,
+    ghost on: { IsOn specs.curve (affine x y) },
+}
+
+impl Model for PublicKey {
+    ghost Value = { Point };
+    ghost PublicKey = { λ x y. affine x y };
+}
+
+/// The Rust crate's key for signing wraps its secret key. Here they are one type.
+pub type SigningKey = SecretKey;
+
+/// The Rust crate's key for verifying wraps its public key. Here they are one type.
+pub type VerifyingKey = PublicKey;
+
+impl SecretKey {
+    /// The key that 32 bytes spell, the highest first, unless that is 0, or N or more
+    pub fn from_bytes(bytes: &[u8; 32]) -> Option<SecretKey>
+        ensures { result ≡ specs.secret_key bytes.now }
+    {
+        let d = number(bytes);
+        if d.is_zero() || !d.is_below(N) {
+            return None;
+        }
+        Some(SecretKey { d })
+    }
+
+    pub fn to_bytes(&self) -> [u8; 32]
+        ensures { result ≡ big_endian 32 self.now }
+    {
+        self.d.to_be_bytes()
+    }
+
+    /// The public key d G. It is never `None` for a key of this curve, but that is not proved.
+    pub fn public_key(&self) -> Option<PublicKey>
+        ensures { result ≡ specs.public_key self.now }
+    {
+        let curve = curve();
+        let g = generator(&curve);
+        key_of(&curve, curve.mul(self.d, g))
+    }
+
+    /// The same as `public_key`, under the name that the Rust crate's `SigningKey` has for it
+    pub fn verifying_key(&self) -> Option<PublicKey>
+        ensures { result ≡ specs.public_key self.now }
+    {
+        self.public_key()
+    }
+}
+
+impl PublicKey {
+    /// Reads a point as SEC 1 writes it: 33 bytes that start with 02 or 03, or 65 bytes that start with 04.
+    pub fn from_sec1_bytes(bytes: &[u8]) -> Option<PublicKey>
+        ensures { result ≡ specs.decode bytes.now }
+    {
+        if bytes.len() == 65 && bytes[0] == 4 {
+            let x = U256::read(bytes, 1);
+            let y = U256::read(bytes, 33);
+            if !x.is_below(P) || !y.is_below(P) {
+                return None;
+            }
+            let curve = curve();
+            if !curve.contains(affine_of(&curve, x, y)) {
+                return None;
+            }
+            return Some(PublicKey { x, y });
+        }
+        if bytes.len() == 33 && (bytes[0] == 2 || bytes[0] == 3) {
+            let x = U256::read(bytes, 1);
+            if !x.is_below(P) {
+                return None;
+            }
+            let curve = curve();
+            let f = curve.field();
+            f.bounded();
+            return match decompress(&curve, x, bytes[0] == 3) {
+                Some(q) => Some(PublicKey { x: f.number(q.x()), y: f.number(q.y()) }),
+                None => None,
+            };
+        }
+        None
+    }
+
+    /// The 33 bytes of SEC 1 with compression
+    pub fn to_sec1_bytes(&self) -> [u8; 33]
+        ensures { result ≡ specs.compressed self.now }
+    {
+        let mut bytes = [0; 33];
+        bytes[0] = 2 + self.y.low_byte() % 2;
+        self.x.write(&mut bytes, 1);
+        bytes
+    }
+
+    /// The 65 bytes of SEC 1 without compression
+    pub fn to_uncompressed_bytes(&self) -> [u8; 65]
+        ensures { result ≡ specs.uncompressed self.now }
+    {
+        let mut bytes = [0; 65];
+        bytes[0] = 4;
+        self.x.write(&mut bytes, 1);
+        self.y.write(&mut bytes, 33);
+        bytes
+    }
+}

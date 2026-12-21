@@ -1,0 +1,49 @@
+// Copyright 2026 The k256-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! What two holders of keys can both compute
+
+use crate::keys::{PublicKey, SecretKey};
+use crate::points::{affine_of, coordinates, curve, key_of};
+use std::marker::Model;
+
+/// The x coordinate that two keys share, in 32 bytes. A contract sees the bytes.
+#[derive(Clone, Copy)]
+pub struct SharedSecret {
+    bytes: [u8; 32],
+}
+
+impl Model for SharedSecret {
+    ghost Value = { List ℕ };
+    ghost SharedSecret = { λ bytes. bytes };
+}
+
+impl SharedSecret {
+    pub fn raw_secret_bytes(&self) -> &[u8; 32]
+        ensures { result.now ≡ self.now }
+    {
+        &self.bytes
+    }
+}
+
+impl SecretKey {
+    /// The x of d Q, for the secret key d and somebody's public key Q
+    pub fn diffie_hellman(&self, public_key: &PublicKey) -> SharedSecret
+        ensures { result ≡ specs.shared_secret self.now public_key.now }
+    {
+        let curve = curve();
+        let q = affine_of(&curve, public_key.x, public_key.y);
+        let (x, _) = coordinates(&curve, curve.mul(self.d, q));
+        SharedSecret { bytes: x.to_be_bytes() }
+    }
+
+    /// The point d Q itself, for protocols that hash more than its x. The Rust crate has no function for this, but
+    /// its points can be multiplied.
+    pub fn shared_point(&self, public_key: &PublicKey) -> Option<PublicKey>
+        ensures { result ≡ specs.shared_point self.now public_key.now }
+    {
+        let curve = curve();
+        let q = affine_of(&curve, public_key.x, public_key.y);
+        key_of(&curve, curve.mul(self.d, q))
+    }
+}

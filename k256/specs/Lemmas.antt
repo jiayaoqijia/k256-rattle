@@ -1,0 +1,6 @@
+-- Copyright 2026 The k256-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What proofs need to know of the specs, and laws for callers
+pub mod Roots
+pub mod Laws

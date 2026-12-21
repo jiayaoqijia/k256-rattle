@@ -1,0 +1,218 @@
+-- Copyright 2026 The k256-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a caller may want to know of the specs: every key is a point of the curve, what was written is read back, and
+-- signatures that were made have a low s
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.field.specs use IsModulus, minus, over, plus, times
+from Rattle.field.specs.Lemmas.Division use minus-below
+from Rattle.field.specs.Lemmas.Primes use prime-secp256k1-p
+from Rattle.field.specs.Lemmas.Ring use ring, var
+from Rattle.k256.specs use
+    G, compressed, curve, decode, decompress, in_range, is_high, mac, n, normalized, p, proper, public_key, recover,
+    recovered, search, second_key, shared_point, sign, sign_with,
+    signature, signature_bytes, start_value, tag, times_point, uncompressed, x_of, y_of
+from Rattle.k256.specs.Lemmas.Roots use decompress-finds, no-root, root, root-below, with-root
+from Rattle.weierstrass.specs use IsOn, Point, affine, infinity, is_on, right_side
+from Rattle.weierstrass.specs.Lemmas.Closed use on-add, on-multiple
+from Rattle.word.specs.Lemmas.Bytes use bits_of_bytes
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff, ltb, ltb-eq-true_iff
+from native.Nat use add-mul-mod_self_left, mod-add-div, mod-eq_of_lt, mod-lt, mul-le-mul_right,
+    pow-le-pow_right, pow-suc, pow-zero
+from native.List use drop, length, take, take-append_of_le, take_of_length-le
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some, some_inj
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Every key is a point of the curve
+
+pub odd-p : IsModulus p
+odd-p = (omega only, refl)
+
+pub on-G : IsOn curve G
+unfolding plus times
+on-G = (omega only, omega only, refl)
+
+pub on-times : (k : ℕ) (P : Point) → IsOn curve P → IsOn curve (times_point k P)
+on-times k P on = on-multiple curve 256 k P prime-secp256k1-p odd-p on
+
+pub on-proper : (P Q : Point) → IsOn curve P → proper P ≡ some Q → IsOn curve Q
+on-proper infinity Q _ is = absurd (none-ne-some Q is)
+on-proper (affine x y) Q on is = subst (IsOn curve) (some_inj.0 is) on
+
+pub on-public_key : (d : ℕ) (Q : Point) → public_key d ≡ some Q → IsOn curve Q
+on-public_key d Q is = on-proper (times_point d G) Q (on-times d G on-G) is
+
+pub on-shared_point : (d : ℕ) (P Q : Point) → IsOn curve P → shared_point d P ≡ some Q → IsOn curve Q
+on-shared_point d P Q on is = on-proper (times_point d P) Q (on-times d P on) is
+
+negative-square : (m y : ℕ) → 1 < m → times m (minus m 0 y) (minus m 0 y) ≡ times m y y
+negative-square m y large = ring large (reify var) refl
+
+pub on-decompress : (x parity : ℕ) (Q : Point) → x < p → decompress x parity ≡ some Q → IsOn curve Q
+on-decompress x parity Q small is =
+    let r = root x in
+    let cases : (times p r r ≡ right_side curve x) ⊎ (times p r r ≢ right_side curve x) = omega only in
+    elim cases [
+      | inl square ↦
+        subst (IsOn curve) (some_inj.0 (sym (with-root x parity square) ∙ is))
+          (elim (eqb (r % 2) parity) as (λ it. IsOn curve (affine x (cond it r (minus p 0 r)))) [
+            | true ↦ (small, root-below x, square)
+            | false ↦ (small, minus-below p 0 r (omega only), negative-square p r (omega only) ∙ square)
+          ])
+      | inr other ↦ absurd (none-ne-some Q (sym (no-root x parity other) ∙ is))
+    ]
+
+pub on-recovered : (e r s : ℕ) (R : Point) → IsOn curve R → IsOn curve (recovered e r s R)
+on-recovered e r s R on =
+    on-add curve _ _ prime-secp256k1-p odd-p (on-times (over n (minus n 0 e) r) G on-G) (on-times (over n s r) R on)
+
+-- What is chosen by a test
+chosen : {A : Type 0} (b : Bool) (o : Option A) (a : A) → cond b o none ≡ some a → (b ≡ true) × (o ≡ some a)
+chosen true o a is = (refl, is)
+chosen false o a is = absurd (none-ne-some a is)
+
+pub on-recover : (e r s id : ℕ) (Q : Point) → recover e r s id ≡ some Q → IsOn curve Q
+on-recover e r s id Q is =
+    let x = r + cond (ltb id 2) 0 n in
+    let (small, found) = chosen (ltb x p) _ Q is in
+    go (decompress x (id % 2)) refl found ((ltb-eq-true_iff x p).0 small)
+  where
+    go : (o : Option Point) → decompress (r + cond (ltb id 2) 0 n) (id % 2) ≡ o
+        → elim o [ none ↦ none | some R ↦ proper (recovered e r s R) ] ≡ some Q
+        → r + cond (ltb id 2) 0 n < p → IsOn curve Q
+    go none _ found _ = absurd (none-ne-some Q found)
+    go (some R) from found small =
+      on-proper (recovered e r s R) Q
+        (on-recovered e r s R (on-decompress (r + cond (ltb id 2) 0 n) (id % 2) R small from)) found
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true true _ = (refl, refl)
+both true false is = absurd (grind only (is))
+both false _ is = absurd (grind only (is))
+
+pub on-test : (x y : ℕ) → is_on curve x y ≡ true → IsOn curve (affine x y)
+on-test x y is =
+    let (small, same) = both (ltb x p && ltb y p) _ is in
+    let (small-x, small-y) = both (ltb x p) (ltb y p) small in
+    ((ltb-eq-true_iff x p).0 small-x, (ltb-eq-true_iff y p).0 small-y, (eqb-eq-true_iff _ _).0 same)
+
+pub on-decode : (bytes : List ℕ) (Q : Point) → decode bytes ≡ some Q → IsOn curve Q
+on-decode bytes Q is =
+    split (eqb (length bytes) 65 && eqb (tag bytes) 4)
+      (eqb (length bytes) 33 && (eqb (tag bytes) 2 || eqb (tag bytes) 3)) is
+  where
+    split : (whole short : Bool)
+        → cond whole
+            (cond (is_on curve (of_big_endian (take 32 (drop 1 bytes))) (of_big_endian (take 32 (drop 33 bytes))))
+              (some (affine (of_big_endian (take 32 (drop 1 bytes))) (of_big_endian (take 32 (drop 33 bytes))))) none)
+            (cond short
+              (cond (ltb (of_big_endian (take 32 (drop 1 bytes))) p)
+                (decompress (of_big_endian (take 32 (drop 1 bytes))) (tag bytes - 2)) none)
+              none)
+          ≡ some Q
+        → IsOn curve Q
+    split true _ found =
+      let (on, same) = chosen _ _ Q found in subst (IsOn curve) (some_inj.0 same) (on-test _ _ on)
+    split false true found =
+      let (small, from) = chosen _ _ Q found in on-decompress _ (tag bytes - 2) Q ((ltb-eq-true_iff _ p).0 small) from
+    split false false found = absurd (none-ne-some Q found)
+
+-- ---- What was written is read back
+
+pub big_endian-length : (count m : ℕ) → length (big_endian count m) ≡ count
+big_endian-length zero _ = refl
+big_endian-length (suc count) m = omega only (big_endian-length count m)
+
+-- The digits of a number to base 256: the next one, and those below it
+digit : (place m : ℕ) → 0 < place → m / place % 256 * place + m % place ≡ m % (256 * place)
+digit place m some_place =
+    let q = m / place in
+    let low : m % place < place = mod-lt m some_place in
+    let high : (q % 256 + 1) * place ≤ 256 * place = mul-le-mul_right place (omega only) in
+    let inner : place * (q % 256 + 256 * (q / 256)) ≡ place * q = ap (λ it. place * it) (mod-add-div q 256) in
+    let whole : m ≡ q % 256 * place + m % place + 256 * place * (q / 256) = omega only (mod-add-div m place, inner) in
+    sym (ap (λ it. it % (256 * place)) whole
+      ∙ add-mul-mod_self_left (q % 256 * place + m % place) (256 * place) (q / 256)
+      ∙ mod-eq_of_lt (omega only (low, high)))
+
+pub big_endian-back : (count m : ℕ) → of_big_endian (big_endian count m) ≡ m % 2 ^ (8 * count)
+big_endian-back zero m = omega only
+big_endian-back (suc count) m =
+    let step : 2 ^ (8 * suc count) ≡ 256 * 2 ^ (8 * count) =
+      bits_of_bytes (suc count) ∙ omega only (pow-suc 256 count, bits_of_bytes count) in
+    ap₂ (λ size rest. m / 2 ^ (8 * count) % 256 * size + rest)
+      (ap (λ it. 256 ^ it) (big_endian-length count m) ∙ sym (bits_of_bytes count)) (big_endian-back count m)
+    ∙ digit (2 ^ (8 * count)) m
+        (omega only (pow-zero 2, pow-le-pow_right {n = 2} (omega only) {i = 0} {j = 8 * count} (omega only)))
+    ∙ ap (λ it. m % it) (sym step)
+
+pub number-back : (m : ℕ) → m < 2 ^ 256 → of_big_endian (big_endian 32 m) ≡ m
+number-back m small = big_endian-back 32 m ∙ mod-eq_of_lt small
+
+pub decode-uncompressed : (x y : ℕ) → IsOn curve (affine x y) → decode (uncompressed (affine x y)) ≡ some (affine x y)
+decode-uncompressed x y (small-x, small-y, on) =
+    let same : is_on curve x y ≡ true =
+      ap₂ ◌&&◌ (ap₂ ◌&&◌ ((ltb-eq-true_iff x p).1 small-x) ((ltb-eq-true_iff y p).1 small-y))
+        ((eqb-eq-true_iff _ _).1 on) in
+    ap₂ (λ a b. cond (is_on curve a b) (some (affine a b)) none) (number-back x (omega only small-x))
+      (number-back y (omega only small-y))
+    ∙ ap (λ it. cond it (some (affine x y)) none) same
+
+pub decode-compressed : (x y : ℕ) → IsOn curve (affine x y) → decode (compressed (affine x y)) ≡ some (affine x y)
+decode-compressed x y (small-x, small-y, on) =
+    let parity : (2 + y % 2) - 2 ≡ y % 2 = omega only in
+    let tagged : eqb (2 + y % 2) 2 || eqb (2 + y % 2) 3 ≡ true = grind only in
+    ap (λ it. cond it
+        (cond (ltb (of_big_endian (big_endian 32 x)) p)
+          (decompress (of_big_endian (big_endian 32 x)) ((2 + y % 2) - 2)) none) none) tagged
+    ∙ ap₂ (λ a b. cond (ltb a p) (decompress a b) none) (number-back x (omega only small-x)) parity
+    ∙ ap (λ it. cond it (decompress x (y % 2)) none) ((ltb-eq-true_iff x p).1 small-x)
+    ∙ decompress-finds x y (small-x, small-y, on)
+
+pub signature-back : (r s : ℕ) → in_range r ≡ true → in_range s ≡ true
+    → signature (signature_bytes r s) ≡ some (r, s)
+signature-back r s fine-r fine-s =
+    let small-r = (ltb-eq-true_iff r n).0 (both (ltb 0 r) _ fine-r).1 in
+    let small-s = (ltb-eq-true_iff s n).0 (both (ltb 0 s) _ fine-s).1 in
+    ap₂ (λ a b. cond (in_range a && in_range b) (some (a, b)) none) (number-back r (omega only small-r))
+      (number-back s (omega only small-s))
+    ∙ ap₂ (λ a b. cond (a && b) (some (r, s)) none) fine-r fine-s
+
+-- ---- A low s
+
+pub normalized-low : (s : ℕ) → is_high (normalized s) ≡ false
+normalized-low s = grind only
+
+pub signed-low : (d e k id r s : ℕ) → sign_with d e k ≡ some ((r, s), id) → is_high s ≡ false
+signed-low d e k id r s is =
+    let t = x_of (times_point k G) % n in
+    let u = over n (plus n e (times n t d)) k in
+    let (_, same) = chosen (ltb 0 t && ltb 0 u) _ ((r, s), id) is in
+    ap (λ it. is_high it) (sym (ap (λ it. it.0.1) (some_inj.0 same))) ∙ normalized-low u
+
+pub search-low : (left d e : ℕ) (K V : List ℕ) (id r s : ℕ) → search left d e K V ≡ some ((r, s), id)
+    → is_high s ≡ false
+unfolding search
+search-low zero d e K V id r s is = absurd (none-ne-some ((r, s), id) is)
+search-low (suc left) d e K V id r s is =
+    go (in_range (of_big_endian (mac K V))) (sign_with d e (of_big_endian (mac K V))) refl
+      (search-low left d e _ _ id r s) is
+  where
+    after : Option ((ℕ × ℕ) × ℕ)
+    after = search left d e (mac K (mac K V ++ [ 0 ])) (mac (mac K (mac K V ++ [ 0 ])) (mac K V))
+    go : (fine : Bool) (o : Option ((ℕ × ℕ) × ℕ)) → sign_with d e (of_big_endian (mac K V)) ≡ o
+        → (after ≡ some ((r, s), id) → is_high s ≡ false)
+        → cond fine (elim o [ none ↦ after | some signed ↦ some signed ]) after ≡ some ((r, s), id)
+        → is_high s ≡ false
+    go true none _ later found = later found
+    go true (some signed) from _ found = signed-low d e (of_big_endian (mac K V)) id r s (from ∙ found)
+    go false _ _ later found = later found
+
+-- What `sign_prehash_recoverable` gives has a low s.
+pub sign-low : (d e id r s : ℕ) → sign d e ≡ some ((r, s), id) → is_high s ≡ false
+sign-low d e id r s is = search-low 64 d e (second_key d e) (start_value d e) id r s is

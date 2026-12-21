@@ -1,0 +1,37 @@
+// Copyright 2026 The k256-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Keys, ECDSA signatures and ECDH on the curve secp256k1, after the Rust crate `k256`
+//!
+//! `specs/Lib.antt` says what each function gives, after SEC 1 and RFC 6979. Nothing here panics, and everything ends.
+//!
+//! Nothing here runs in constant time, and no secret is erased from memory. Don't use it with real keys.
+//!
+//! The curve, `decompress` and `recovered_point` are from evm-rattle's `secp256k1`, and `signed_point` and `has_x`
+//! from its `p256`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod ecdh;
+mod ecdsa;
+mod keys;
+mod points;
+mod rfc6979;
+
+pub use ecdh::SharedSecret;
+pub use ecdsa::{RecoveryId, Signature};
+pub use keys::{PublicKey, SecretKey, SigningKey, VerifyingKey};
+
+use word::U256;
+
+/// The field of the coordinates
+const P: U256 = U256::new(0xfffffffefffffc2f, 0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff);
+/// The number of points
+const N: U256 = U256::new(0xbfd25e8cd0364141, 0xbaaedce6af48a03b, 0xfffffffffffffffe, 0xffffffffffffffff);
+/// N / 2, rounded down. An s above it is high.
+const N_HALF: U256 = U256::new(0xdfe92f46681b20a0, 0x5d576e7357a4501d, 0xffffffffffffffff, 0x7fffffffffffffff);
+const G_X: U256 = U256::new(0x59f2815b16f81798, 0x029bfcdb2dce28d9, 0x55a06295ce870b07, 0x79be667ef9dcbbac);
+const G_Y: U256 = U256::new(0x9c47d08ffb10d4b8, 0xfd17b448a6855419, 0x5da4fbfc0e1108a8, 0x483ada7726a3c465);
+/// (P + 1) / 4
+const ROOT: U256 = U256::new(0xffffffffbfffff0c, 0xffffffffffffffff, 0xffffffffffffffff, 0x3fffffffffffffff);
